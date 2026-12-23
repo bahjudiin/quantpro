@@ -34,9 +34,15 @@ export function BacktestUi({ barsBySymbol, preset, onClose }: Props) {
 
   useEffect(() => {
     if (!preset) return;
-    if (preset.archetype && (ARCHETYPE_IDS as readonly string[]).includes(preset.archetype)) setArchetype(preset.archetype);
-    if (preset.symbol && barsBySymbol[preset.symbol]) setSymbol(preset.symbol);
+    const archOk = !!preset.archetype && (preset.archetype === 'ALL' || (ARCHETYPE_IDS as readonly string[]).includes(preset.archetype));
+    if (archOk) setArchetype(preset.archetype as string);
+    const symOk = !!(preset.symbol && barsBySymbol[preset.symbol]);
+    if (symOk) setSymbol(preset.symbol as string);
     if (preset.mode) setMode(preset.mode);
+    // One-click presets (Strategies tab): apply + run immediately, using the
+    // preset values directly so equal-to-current state still triggers a run.
+    void run({ archetype: archOk ? preset.archetype : undefined, symbol: symOk ? preset.symbol : undefined });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preset, barsBySymbol]);
 
   const sampleSpan = useMemo(() => {
@@ -46,14 +52,16 @@ export function BacktestUi({ barsBySymbol, preset, onClose }: Props) {
     return `${fmt(first[0][0])} – ${fmt(first[first.length - 1][0])}`;
   }, [barsBySymbol, symbols]);
 
-  const run = async () => {
+  const run = async (over?: { archetype?: string; symbol?: string }) => {
+    const useArch = over?.archetype ?? archetype;
+    const useSym = over?.symbol ?? symbol;
     setRunning(true); setError(null);
     // Let the pressed state paint before the (synchronous) replay blocks.
     await new Promise(r => setTimeout(r, 40));
     try {
-      const res = await runLabBacktest({ barsBySymbol, archetype, symbol, tf, capital: capital || 10000, riskPct: riskPct || 0.5, tpScale });
+      const res = await runLabBacktest({ barsBySymbol, archetype: useArch, symbol: useSym, tf, capital: capital || 10000, riskPct: riskPct || 0.5, tpScale });
       setResult(res);
-      setRanLabel(`${archetype === 'ALL' ? 'All archetypes' : ARCHETYPE_LABELS[archetype] ?? archetype} · ${symbol === 'ALL' ? `${symbols.length} symbols` : symbol} · ${tf}`);
+      setRanLabel(`${useArch === 'ALL' ? 'All archetypes' : ARCHETYPE_LABELS[useArch] ?? useArch} · ${useSym === 'ALL' ? `${symbols.length} symbols` : useSym} · ${tf}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Backtest failed');
       setResult(null);

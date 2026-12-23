@@ -96,6 +96,11 @@ export function StrategiesScreen() {
           bundled sample — forward evidence accrues from paper sessions. Scores are heuristic
           ranks, not win probabilities.
         </p>
+        <div className="row gap" style={{ marginTop: 10 }}>
+          <button type="button" className="btn small grow" onClick={() => openLab('ALL', 'backtest')}>▶ Backtest all strategies</button>
+          <button type="button" className="btn small grow" onClick={() => openLab('ALL', 'forward')}>▶ Forward test all</button>
+        </div>
+        <p className="small muted" style={{ margin: '8px 0 0' }}>One click each — opens the lab and runs immediately (all enabled strategies, all sample symbols, 1H).</p>
       </div>
 
       <h3 className="sect">Auto-admitted (proven gate passed)</h3>
