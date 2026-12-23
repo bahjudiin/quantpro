@@ -12,6 +12,7 @@ import {
 } from './binance';
 import { usePaper } from '../paper/store';
 import { useSignals } from '../signals/store';
+import { logError } from '../diag';
 
 const LS_CFG = 'quantpro.binance.v1';
 const LS_AUTO = 'quantpro.liveauto.v1';
@@ -35,6 +36,7 @@ interface LiveCtx {
   disconnect: () => void;
   ping: () => Promise<void>;
   refresh: () => Promise<void>;
+  loadBalance: () => Promise<void>;
   placeManual: (p: {
     symbol: string; side: 'LONG' | 'SHORT'; type: 'MARKET' | 'LIMIT';
     qty: number; price?: number; leverage?: number; stopLoss?: number; takeProfit?: number;
@@ -61,7 +63,9 @@ function loadCfg(): BinanceConfig {
       }
     }
   } catch { /* ignore */ }
-  return { apiKey: '', secret: '', testnet: true, remember: false };
+  // Remember defaults ON: the exchange + keys stay saved on this device
+  // (untick "Remember" in the live panel to forget them).
+  return { apiKey: '', secret: '', testnet: true, remember: true };
 }
 
 function loadAuto(): AutoCfg {
@@ -163,6 +167,7 @@ export function LiveTradeProvider({ children }: { children: React.ReactNode }) {
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Exchange refresh failed.');
+      logError('live-refresh', e);
     } finally {
       inFlightRef.current = false;
       setRefreshing(false);
@@ -186,6 +191,7 @@ export function LiveTradeProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       setStatus('error');
       setError(e instanceof Error ? e.message : 'Connection failed.');
+      logError('live-connect', e);
       log('ERROR', `Connect failed (${c.testnet ? 'testnet' : 'mainnet'}): ${e instanceof Error ? e.message : String(e)}`);
     }
   }, [log]);
@@ -203,7 +209,36 @@ export function LiveTradeProvider({ children }: { children: React.ReactNode }) {
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Ping failed.');
+      logError('live-ping', e);
     }
+  }, []);
+
+  const loadBalance = useCallback(async () => {
+    const c = cfgRef.current;
+    if (!c.apiKey || !c.secret) {
+      setError('Enter your API key and secret first, then load balance.');
+      return;
+    }
+    try {
+      const acct = await getAccount(c);
+      setAccount(acct);
+      setUpdatedAtSec(Math.floor(Date.now() / 1000));
+      setError(null);
+      log('CONN', `Wallet balance loaded (${c.testnet ? 'testnet' : 'mainnet'}): $${acct.usdtBalance.toFixed(2)} USDT wallet, $${acct.usdtAvailable.toFixed(2)} available.`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Balance load failed.';
+      setError(msg);
+      logError('live-balance', e);
+      log('ERROR', `Balance load failed: ${msg}`);
+    }
+  }, [log]);
+
+  // Saved keys on this device: pull the wallet balance once at startup
+  // (read-only signed GET — no orders, connection state unchanged).
+  useEffect(() => {
+    const c = cfgRef.current;
+    if (c.apiKey && c.secret) void loadBalance();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -411,9 +446,9 @@ export function LiveTradeProvider({ children }: { children: React.ReactNode }) {
 
   const value: LiveCtx = useMemo(() => ({
     cfg, setCfg, status, error, latencyMs, account, positions, orders, updatedAtSec, refreshing,
-    connect, disconnect, ping, refresh, placeManual, closePosition, cancel, replaceWithMarket, chaseOrder,
+    connect, disconnect, ping, refresh, loadBalance, placeManual, closePosition, cancel, replaceWithMarket, chaseOrder,
     autoCfg, setAutoEnabled, confirmMainnetAuto, audit,
-  }), [cfg, setCfg, status, error, latencyMs, account, positions, orders, updatedAtSec, refreshing, connect, disconnect, ping, refresh, placeManual, closePosition, cancel, replaceWithMarket, chaseOrder, autoCfg, setAutoEnabled, confirmMainnetAuto, audit]);
+  }), [cfg, setCfg, status, error, latencyMs, account, positions, orders, updatedAtSec, refreshing, connect, disconnect, ping, refresh, loadBalance, placeManual, closePosition, cancel, replaceWithMarket, chaseOrder, autoCfg, setAutoEnabled, confirmMainnetAuto, audit]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

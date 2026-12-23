@@ -6,11 +6,30 @@ import { useEffect, useState } from 'react';
 import type { AppData as AppDataT } from '../data';
 import { useUi, type ThemePref } from '../ui';
 import { usePaper } from '../paper/store';
+import { useLiveTrade } from '../live/store';
+import { clearDiagErrors, formatDiagLog, useDiagEntries } from '../diag';
 import { buildFullBackup, APP_VERSION } from './backup';
 import { ensurePersistentStorage, isStoragePersisted, promptInstall, storageUsageText, useInstallState } from '../pwa';
 
 type Data = AppDataT;
 type Tab = 'market' | 'signals' | 'portfolio' | 'more';
+
+function relTime(ms: number, now: number): string {
+  if (!ms) return 'not recorded yet';
+  const s = Math.max(0, Math.floor((now - ms) / 1000));
+  if (s < 45) return 'just now';
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ago`;
+  return `${Math.floor(h / 24)}d ago`;
+}
+
+function absDate(ms: number): string {
+  return ms
+    ? new Date(ms).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+    : '—';
+}
 
 function SwitchRow({ label, hint, checked, onChange }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -27,6 +46,13 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
   const [armReset, setArmReset] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const installState = useInstallState();
+  const lt = useLiveTrade();
+  const diagEntries = useDiagEntries();
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  useEffect(() => {
+    const iv = setInterval(() => setNowTick(Date.now()), 30000);
+    return () => clearInterval(iv);
+  }, []);
   const [persisted, setPersisted] = useState<boolean | null>(null);
   const [usage, setUsage] = useState('');
 
@@ -74,6 +100,28 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
     setMsg(ok
       ? 'Storage protected: your paper account, open positions and settings survive app updates and browser restarts on this device. Always open QuantPro from this same site address.'
       : 'Your browser kept storage as best-effort (data is still saved on this device). Export a backup below before major updates or switching browsers, to be safe.');
+  };
+
+  const copyErrors = async () => {
+    const text = formatDiagLog();
+    try {
+      await navigator.clipboard.writeText(text);
+      setMsg(`Error log copied (${diagEntries.length} ${diagEntries.length === 1 ? 'entry' : 'entries'}) — paste it into a chat or issue to get help.`);
+    } catch {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        setMsg(ok ? 'Error log copied.' : 'Copy was blocked by the browser — long-press the error list above to copy it manually.');
+      } catch {
+        setMsg('Copy failed — long-press the error list above to copy it manually.');
+      }
+    }
   };
 
   const exportBackup = () => {
@@ -150,6 +198,37 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
         </button>
       </div>
       <p className="setfoot">App updates on this site keep your paper account and settings — they're stored in this browser, and "Paper data protection" above stops the browser deleting them. {usage ? usage + '. ' : ''}Reset clears everything (preferences, paper account, forward records, cached prices) and reloads. Export a backup first if you want to keep it.</p>
+
+      <p className="setsect">Diagnostics</p>
+      <div className="setgroup">
+        <div className="setrow"><span>Exchange</span><span className="sv">{lt.status === 'connected' ? `Connected · ${lt.cfg.testnet ? 'testnet' : 'mainnet'}` : lt.status === 'error' ? 'Error — see Portfolio' : lt.cfg.apiKey ? 'Keys saved · not connected' : 'Not set up'}</span></div>
+        <div className="setrow"><span>Wallet (USDT)</span><span className="sv">{lt.account ? `$${lt.account.usdtBalance.toFixed(2)} · avail $${lt.account.usdtAvailable.toFixed(2)}` : '—'}</span></div>
+        <div className="setrow"><span>Settings</span><span className="sv">v{ui.meta.rev} · updated {relTime(ui.meta.updatedAtMs, nowTick)}</span></div>
+        <div className="setrow"><span>Last changed</span><span className="sv">{absDate(ui.meta.updatedAtMs)}</span></div>
+        <div className="setrow"><span>Storage</span><span className="sv">{persisted === null ? '…' : persisted ? 'Protected ✓' : 'Best-effort'}</span></div>
+        <div className="setrow"><span>Installed</span><span className="sv">{installState === 'installed' ? 'Yes ✓' : 'No — see Install app'}</span></div>
+        <div className="setrow"><span>Errors recorded</span><span className="sv">{diagEntries.length}</span></div>
+      </div>
+      {diagEntries.length > 0 ? (
+        <div className="setgroup" style={{ padding: '10px 14px' }}>
+          {diagEntries.slice(-5).map((e, i) => (
+            <p key={`${e.atMs}-${i}`} className="small muted" style={{ margin: i === 0 ? 0 : '6px 0 0', wordBreak: 'break-word' }}>
+              {new Date(e.atMs).toLocaleTimeString('en-GB')} · {e.source}: {e.message}
+            </p>
+          ))}
+        </div>
+      ) : (
+        <p className="setfoot" style={{ marginTop: 0 }}>No errors recorded ✓</p>
+      )}
+      <div className="setgroup">
+        <button type="button" className="setrow setrowbtn" onClick={() => { void copyErrors(); }} aria-label="Copy error log">
+          <span>Copy error log</span><span className="sv">Send for help ›</span>
+        </button>
+        <button type="button" className="setrow setrowbtn" onClick={() => { clearDiagErrors(); setMsg('Error log cleared.'); }} aria-label="Clear error log">
+          <span>Clear error log</span><span className="sv">›</span>
+        </button>
+      </div>
+      <p className="setfoot">This tracker runs on this device only. Errors stay here until you copy or clear them — nothing is uploaded automatically.</p>
 
       <p className="setsect">About</p>
       <div className="setgroup">

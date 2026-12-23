@@ -71,6 +71,7 @@ export interface UiState {
   favorites: string[]; // More-section ids
   savedFilters: SavedFilter[];
   market: MarketPrefs;
+  meta: { rev: number; updatedAtMs: number }; // settings version control: revision counter + last-change stamp
 }
 
 export const DEFAULT_CHART_PREFS: ChartPrefs = {
@@ -94,6 +95,7 @@ export const DEFAULT_UI_STATE: UiState = {
   favorites: [],
   savedFilters: [],
   market: { mode: 'live', venue: 'auto', fallbackVenue: 'none', transport: 'auto', proxyBase: '' },
+  meta: { rev: 1, updatedAtMs: 0 },
 };
 
 const KEY = 'quantpro.ui.v1';
@@ -156,8 +158,14 @@ export function sanitizeUiState(raw: unknown): UiState {
   const nt = (p.notif && typeof p.notif === 'object' ? p.notif : {}) as Record<string, unknown>;
   const mk = (p.market && typeof p.market === 'object' ? p.market : {}) as Record<string, unknown>;
   const venueOk = (v: unknown) => v === 'binance' || v === 'bybit' || v === 'okx';
+  const rawMeta = (p.meta && typeof p.meta === 'object' ? p.meta : {}) as Record<string, unknown>;
+  const meta = {
+    rev: typeof rawMeta.rev === 'number' && Number.isFinite(rawMeta.rev) && rawMeta.rev >= 1 ? Math.floor(rawMeta.rev) : d.meta.rev,
+    updatedAtMs: typeof rawMeta.updatedAtMs === 'number' && Number.isFinite(rawMeta.updatedAtMs) && rawMeta.updatedAtMs >= 0 ? Math.floor(rawMeta.updatedAtMs) : d.meta.updatedAtMs,
+  };
   return {
     version: 2,
+    meta,
     themePref,
     density: p.density === 'compact' ? 'compact' : 'comfortable',
     chart: {
@@ -257,6 +265,12 @@ function beep() {
   } catch { /* audio unavailable / blocked before a user gesture */ }
 }
 
+/** Stamp settings meta (revision + last-change time) on every mutation. */
+function touch(s: UiState, patch: Partial<UiState>): UiState {
+  const prev = s.meta && typeof s.meta.rev === 'number' ? s.meta : { rev: 1, updatedAtMs: 0 };
+  return { ...s, ...patch, meta: { rev: prev.rev + 1, updatedAtMs: Date.now() } };
+}
+
 export function UiProvider({ children }: { children: React.ReactNode }) {
   const [ui, setUi] = useState<UiState>(load);
   const [systemLight, setSystemLight] = useState<boolean>(() => {
@@ -314,15 +328,15 @@ export function UiProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<UiCtx>(() => ({
     ui,
     resolvedTheme,
-    setTheme: (themePref) => setUi(s => ({ ...s, themePref })),
+    setTheme: (themePref) => setUi(s => touch(s, { themePref })),
     isActive: (name) => ui.activated === null || ui.activated.includes(name),
     toggleActive: (name, allNames) => setUi(s => {
       const base = s.activated === null ? [...allNames] : [...s.activated];
       const i = base.indexOf(name);
       if (i >= 0) base.splice(i, 1); else base.push(name);
-      return { ...s, activated: base };
+      return touch(s, { activated: base });
     }),
-    update: (patch) => setUi(s => ({ ...s, ...patch })),
+    update: (patch) => setUi(s => touch(s, patch)),
     resetUi: () => setUi(structuredCloneSafe(DEFAULT_UI_STATE)),
     alerts,
     pushAlert,

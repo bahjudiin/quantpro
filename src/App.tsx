@@ -112,7 +112,13 @@ function Shell() {
   const { ui, resolvedTheme } = useUi();
   const [data, setData] = useState<AppData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>('market');
+  const [tab, setTab] = useState<Tab>(() => {
+    try {
+      const v = localStorage.getItem('quantpro.tab');
+      return v === 'signals' || v === 'strategies' || v === 'portfolio' || v === 'more' ? v : 'market';
+    } catch { return 'market'; }
+  });
+  useEffect(() => { try { localStorage.setItem('quantpro.tab', tab); } catch { /* storage unavailable */ } }, [tab]);
   const [chart, setChart] = useState<ChartRoute | null>(null);
   const [backtestOpen, setBacktestOpen] = useState(false);
   const [btPreset, setBtPreset] = useState<BacktestPreset | null>(null);

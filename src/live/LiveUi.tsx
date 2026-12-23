@@ -93,6 +93,9 @@ export function LiveTradePanel() {
             <button className="btn danger" onClick={lt.disconnect} disabled={lt.status === 'connecting'}>Disconnect</button>
           )}
           <button className="btn" onClick={() => { void lt.ping(); }}>Ping {cfg.testnet ? 'testnet' : 'mainnet'} time</button>
+          {!connected && (
+            <button className="btn" disabled={!cfg.apiKey || !cfg.secret} onClick={() => { void lt.loadBalance(); }}>Load wallet balance</button>
+          )}
         </div>
         {lt.latencyMs !== null && <p className="muted small" style={{ marginBottom: 0 }}>Last ping {lt.latencyMs} ms{lt.updatedAtSec ? ` · account updated ${new Date(lt.updatedAtSec * 1000).toLocaleTimeString('en-GB')}` : ''}</p>}
         {lt.error && <p className="errtext" role="alert">{lt.error}</p>}
@@ -105,12 +108,12 @@ export function LiveTradePanel() {
         </p>
       </div>
 
-      {connected && lt.account && (
+      {lt.account && (
         <>
           <div className="bncard">
             <div className="row between">
               <h4 style={{ margin: 0 }}>Exchange account ({cfg.testnet ? 'testnet' : 'mainnet'})</h4>
-              <button className="btn small" disabled={lt.refreshing} onClick={() => { void lt.refresh(); }}>{lt.refreshing ? 'Refreshing…' : '↻ Refresh'}</button>
+              <button className="btn small" disabled={lt.refreshing} onClick={() => { void (connected ? lt.refresh() : lt.loadBalance()); }}>{lt.refreshing ? 'Refreshing…' : '↻ Refresh'}</button>
             </div>
             <div className="bnstatgrid">
               <div><span>Wallet (USDT)</span><b>${fmtUsd(lt.account.usdtBalance, 2)}</b></div>
