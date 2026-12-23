@@ -2,10 +2,11 @@
 // here comes from a SignalRecord produced by the engine — nothing is
 // invented in the UI layer. Scores are labelled as versioned heuristics.
 import type { ScanSummary, SignalRecord } from './types';
+import { classifySignal, distanceBadge, type ClassifiedSignal, type SignalQuote } from './status';
 import { SCORING_VERSION } from './types';
 import type { ReplayResult } from './replay';
 import { useState } from 'react';
-import { fmtPx, fmtPct, fmtUsd, ScoreRing } from '../components';
+import { fmtPx, fmtPct, fmtUsd, ScoreRing, Sparkline } from '../components';
 import { useBias } from '../market/bias';
 import { useArchetypeHistory } from '../backtest/lab';
 import { usePaper } from '../paper/store';
@@ -163,9 +164,9 @@ export function EvidenceStrip({ rec }: { rec: SignalRecord }) {
   );
 }
 
-export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCount }: { rec: SignalRecord; onChart: (rec: SignalRecord) => void; nowSec?: number; rank?: number; familyCount?: number }) {
-  const st = statusInfo(rec);
+export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCount, quote, cls: clsProp, spark }: { rec: SignalRecord; onChart: (rec: SignalRecord) => void; nowSec?: number; rank?: number; familyCount?: number; quote?: SignalQuote; cls?: ClassifiedSignal; spark?: number[] }) {
   const nowSec = nowOverride ?? Date.now() / 1000;
+  const cls: ClassifiedSignal = clsProp ?? classifySignal(rec, quote ?? { px: rec.entryRef, fresh: true }, nowSec);
   const rMult = outcomeR(rec);
   const paper = usePaper();
   const lt = useLiveTrade();
@@ -178,8 +179,8 @@ export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCoun
   const existingPending = paper.pendingForEpisode(storeKey);
   const inForward = paper.forwardForEpisode(storeKey);
   const terminal = rec.status === 'closed' || rec.status === 'expired' || rec.status === 'invalidated';
-  const paperDisabled = !!existingPos || !!existingPending || terminal || rec.status === 'candidate';
-  const paperLabel = posOpen ? 'In paper portfolio' : posClosed ? 'Paper closed' : existingPending ? 'Paper limit pending' : terminal ? 'Paper unavailable' : rec.status === 'candidate' ? 'Paper needs qualified' : '⚡ Paper Trade';
+  const paperDisabled = !!existingPos || !!existingPending || terminal || cls.status !== 'ready';
+  const paperLabel = posOpen ? 'In paper portfolio' : posClosed ? 'Paper closed' : existingPending ? 'Paper limit pending' : terminal ? 'Paper unavailable' : cls.status === 'ready' ? '⚡ Paper Trade' : 'Paper Trade';
   const displaySym = rec.symbol.replace('USDT', '/USDT').replace(/^1000(?=[A-Z])/, '');
   const exList = (rec.venues?.length ? rec.venues : [rec.venue]).filter(v => v !== 'sample');
   const tfList = rec.timeframes?.length ? rec.timeframes : [rec.timeframe];
@@ -212,20 +213,41 @@ export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCoun
             {rank !== undefined && rank <= 3 && <><span className="rankpill" title={`Rank #${rank} by composite score (0-100 heuristic) among visible signals`}>#{rank} ★ score</span>{' '}·{' '}</>}
             {rec.venue === 'sample' ? 'Bundled sample · ' : ''}{archetypeLabel(rec.archetype)}{exList.map(v => <span key={v} className="cfbadge cfex" title={`Also detected on ${shortVenue(v)}`}>{shortVenue(v)}</span>)}{tfList.map(t => <span key={t} className="cfbadge cftf" title={`Detected on ${t}`}>{t}</span>)}{famCount > 1 && <span className="cfbadge cffam" title="Distinct strategy families detecting this coin + direction">⇄ {famCount} families agree</span>}{hist && hist.n >= 5 && <span className={`cfbadge histbadge ${hist.avgR >= 0 ? 'pos' : 'neg'}`} title={`On-the-fly sample history (${rec.archetype} ${rec.direction}, 1H replay): ${hist.n} trades, ${hist.winRatePct.toFixed(0)}% wins, avg ${hist.avgR.toFixed(2)}R — tap to open the backtest lab`} onClick={(e) => { e.stopPropagation(); window.dispatchEvent(new CustomEvent('qp:backtest', { detail: { archetype: rec.archetype, symbol: rec.symbol } })); }}>{hist.avgR >= 0 ? '▲' : '▼'} Hist {hist.winRatePct.toFixed(0)}% · {hist.avgR >= 0 ? '+' : ''}{hist.avgR.toFixed(2)}R n={hist.n}</span>}{biasDir && (counterBias
             ? <span className="cfbadge biasbadge counter" title={`Market bias is ${bias?.verdict} (${bias?.score}) — this signal fights it`}>⚠ counter-trend</span>
-            : <span className="cfbadge biasbadge aligned" title={`Aligned with the ${bias?.verdict.toLowerCase() ?? ''} market bias`}>▲ with bias</span>)} · qualified {fmtWhen(rec.qualifiedAtSec)}
+            : <span className="cfbadge biasbadge aligned" title={`Aligned with the ${bias?.verdict.toLowerCase() ?? ''} market bias`}>▲ with bias</span>)} · qualified {fmtWhen(rec.qualifiedAtSec)} · age {relLabel(rec.qualifiedAtSec, nowSec)}{quote && quote.px !== null ? <> · price <b>{fmtPx(quote.px)}</b> @ {quote.tsSec ? fmtWhen(quote.tsSec) : '—'} <span className={quote.fresh ? 'pos' : 'neg'}>{quote.fresh ? 'live' : 'stale'}</span></> : ''}
             {rec.updates > 0 ? ` · ${rec.updates} update${rec.updates === 1 ? '' : 's'}` : ''}
           </span>
         </span>
-        <span className="stchip" style={{ background: st.bg, color: st.fg }}>{st.label}</span>
+        <span className={`sg-badge ${cls.status}`} title={cls.detail}>{cls.badge}</span>
         <span className="chev" aria-hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="M6 9l6 6 6-6" /></svg></span>
       </button>
       <div className="sigline">
-        <span>Entry <b>{fmtPx(rec.entryZone[0])}–{fmtPx(rec.entryZone[1])}</b></span>
+        <span>Entry zone <b>{fmtPx(rec.entryZone[0])}–{fmtPx(rec.entryZone[1])}</b></span>
+        <span>SL <b>{fmtPx(rec.invalidation)}</b></span>
         <span>TP1 <b>{fmtPx(rec.tp1)}</b></span>
-        <span>RR <b>{rec.rrToTp1.toFixed(2)}</b></span>
+        <span>TP2 <b>{fmtPx(rec.tp2)}</b></span>
+        <span>R:R <b>{rec.rrToTp1.toFixed(2)}</b></span>
+        <span className={cls.status === 'ready' ? 'pos' : undefined}>{distanceBadge(cls.distPct, cls.insideZone)}</span>
         <span>{expiresTxt}</span>
         {rMult && <span>Outcome <b>{rec.outcome}</b> <span className={Number(rMult.replace('R', '')) >= 0 ? 'pos' : 'neg'}><b>{rMult}</b></span></span>}
       </div>
+      <div className="row between sg-meta2" style={{ marginTop: 2 }}>
+        <span className="small muted">✓ Confirmations {rec.evidence?.length ?? 0}{rec.evidence?.slice(0, 3).map(e => ` · ${e.family}`)}{(rec.conflicts?.length ?? 0) > 0 ? ` · ⚠ ${rec.conflicts.length} conflict${rec.conflicts.length === 1 ? '' : 's'}` : ''}</span>
+        {spark && spark.length > 1 && <span className="sg-spark" aria-hidden><Sparkline values={spark} height={26} color={rec.direction === 'LONG' ? 'var(--grn)' : 'var(--red)'} /></span>}
+      </div>
+      {cls.status !== 'ready' && <p className="sg-why" role="status">{cls.detail}</p>}
+      {(cls.status === 'blocked' || cls.status === 'watching') && rec.rejectionReasons.length > 0 && (
+        <div className="row gap sg-reasons" role="status" aria-label="Gate reasons">
+          {rec.rejectionReasons.map(code => <span key={code} className="evchip block" title={code}>{reasonLabel(code)}</span>)}
+        </div>
+      )}
+      <div className="row gap sg-actions" style={{ marginTop: 8 }}>
+        <button type="button" className="btn small grow" onClick={() => onChart(rec)}>View Chart</button>
+        <button type="button" className="btn small grow" aria-expanded={open} onClick={() => setOpen(v => !v)}>Details</button>
+        <button type="button" className="btn small grow" disabled={paperDisabled}
+          title={terminal ? 'Signal already closed/expired — paper entry unavailable (no retroactive fills).' : cls.status !== 'ready' ? cls.detail : existingPos ? 'This signal already has an open paper position (duplicate execution prevented).' : 'Open a paper position at the currently observed price — eligibility and entry-zone price are rechecked at submit.'}
+          onClick={() => { const r = paper.enterFromSignal(rec); setPaperMsg(r.message); }}>{paperLabel}</button>
+      </div>
+      {paperMsg && <p className="small" style={{ marginTop: 6 }} role="status">{paperMsg}</p>}
       {open && (
         <div className="sigbody">
           <div className="row gap" style={{ flexWrap: 'wrap', marginTop: 2, marginBottom: 8 }}>
@@ -254,13 +276,6 @@ export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCoun
               {rec.triggeredPrice ? <span className="cfbadge" title="Entry fill price">filled {fmtPx(rec.triggeredPrice)}</span> : ''}
             </div>
           )}
-          {rec.status === 'candidate' && rec.rejectionReasons.length > 0 && (
-            <div className="row gap" style={{ marginTop: 8, flexWrap: 'wrap' }} role="status" aria-label="Rejection reasons">
-              {rec.rejectionReasons.map(code => (
-                <span key={code} className="evchip block" title={code}>{reasonLabel(code)}</span>
-              ))}
-            </div>
-          )}
           <EvidenceChips rec={rec} />
           <EvidenceStrip rec={rec} />
           <div className="sigstats" style={{ marginTop: 8 }}>
@@ -280,10 +295,6 @@ export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCoun
             </details>
           )}
           <div className="row gap" style={{ marginTop: 10 }}>
-            <button className="btn small grow" onClick={() => onChart(rec)}>View chart + overlays</button>
-            <button className="btn small grow" disabled={paperDisabled}
-              title={terminal ? 'Signal already closed/expired — paper entry unavailable (no retroactive fills).' : rec.status === 'candidate' ? 'Paper entry requires a qualified or triggered signal.' : existingPos ? 'This signal already has an open paper position (duplicate execution prevented).' : 'Open a paper position at the currently observed price with this signal\'s stop/target and your Portfolio risk settings.'}
-              onClick={() => { const r = paper.enterFromSignal(rec); setPaperMsg(r.message); }}>⚡ {paperLabel.replace('⚡ ', '')}</button>
             <button className="btn small grow" onClick={copySummary}>Copy summary</button>
             {lt.status === 'connected' && !rec.provisional && rec.venue !== 'sample' && (rec.status === 'qualified' || rec.status === 'triggered') && (
               <button className="btn small grow" title="Open the Binance manual order ticket pre-filled with this symbol."
@@ -297,7 +308,6 @@ export function SignalCard({ rec, onChart, nowSec: nowOverride, rank, familyCoun
           {posClosed && <p className="small muted" style={{ marginTop: 6 }} role="status">Paper trade closed ({posClosed.outcome}, net ${fmtUsd(posClosed.netPnl ?? 0, 2)}) — cannot re-enter.</p>}
           {!existingPos && existingPending && <p className="small muted" style={{ marginTop: 6 }} role="status">Paper limit pending — manage in Portfolio (Market / Chase / Cancel).</p>}
           {inForward && <p className="small muted" style={{ marginTop: 6 }}>◎ In a forward-test session (Portfolio → Forward).</p>}
-          {paperMsg && <p className="small" style={{ marginTop: 6 }} role="status">{paperMsg}</p>}
           {terminal && <p className="muted small" style={{ marginTop: 6 }}>Signal already {rec.status} — no retroactive paper fills.</p>}
           {rec.status === 'candidate' && !existingPos && !existingPending && <p className="muted small" style={{ marginTop: 6 }} role="status">Candidate below gates — unlocks on qualify/trigger.</p>}
         </div>

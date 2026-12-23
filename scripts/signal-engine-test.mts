@@ -10,6 +10,7 @@ import { ema, rsiSeries, atrSeries, computeIndicators } from '../src/signals/ind
 import { pullbackLong, familyVotes, emaCrossLong, emaCrossShort, rsiReversalLong, rsiReversalShort, squeezeLong, squeezeShort, ARCHETYPES, DISABLED_ARCHETYPES, TRIGGER_FNS } from '../src/signals/strategies.ts';
 import { assessAt, recordFromAssessment, advanceRecord, stepRecord } from '../src/signals/engine.ts';
 import { runReplay, assessLatest } from '../src/signals/replay.ts';
+import { classifySignal, zoneDistancePct, applySignalFilters, sortSignalItems, countByStatus, familyOf, DEFAULT_SIGNAL_FILTERS } from '../src/signals/status.ts';
 
 let pass = 0, fail = 0;
 const ok = (cond: boolean, name: string, extra = '') => {
@@ -446,6 +447,73 @@ console.log('== new archetypes ==');
   const enabledIds = ARCHETYPES.map(a => a.id).filter(id => !DISABLED_ARCHETYPES.has(id));
   ok(allAssess.length === enabledIds.length && enabledIds.every(id => allAssess.some(x => x.archetype === id)),
     'assessAt returns one assessment per enabled archetype');
+}
+
+/* ---------- N: UI status classification / distance / filters ---------- */
+console.log('== scenario N: signal status classification ==');
+{
+  const NOW = 1704153600;
+  const mkRec = (over: Record<string, unknown> = {}) => ({
+    id: 'x', episodeKey: 'BTCUSDT|LONG|1H|pullback-long|1704067200', symbol: 'BTCUSDT', venue: 'okx',
+    direction: 'LONG', timeframe: '1H', archetype: 'pullback-long', status: 'qualified', provisional: false,
+    qualifiedAtSec: NOW - 3600, qualifiedAtIso: '', anchorBarTimeSec: NOW - 7200,
+    entryZone: [99.5, 100.5], entryRef: 100, invalidation: 97, tp1: 106, tp2: 112, rrToTp1: 2,
+    atrAtSignal: 1, distEma50Atr: 0.5, ret24hPct: 1, score: 72, scoreVersion: 'heuristic-v1',
+    evidence: [], conflicts: [], context: { trendRegime: 'up', volRegime: 'normal', medianTurnoverUsd: 5_000_000 },
+    supportingStrategyIds: [], rejectionReasons: [], events: [{ t: NOW - 3600, kind: 'qualified', note: 'qualified' }],
+    expiresAtSec: NOW + 86400, updatedAtSec: NOW - 600, ...over,
+  }) as never;
+  // distance math (long & short zones are symmetric geometry)
+  ok(zoneDistancePct(100, [99.5, 100.5]) === 0, 'distance: inside zone = 0');
+  ok(Math.abs((zoneDistancePct(101, [99.5, 100.5]) ?? 9) - 0.495) < 0.01, 'distance: above zone', String(zoneDistancePct(101, [99.5, 100.5])));
+  ok(Math.abs((zoneDistancePct(99, [99.5, 100.5]) ?? 9) - 0.505) < 0.01, 'distance: below zone', String(zoneDistancePct(99, [99.5, 100.5])));
+  ok(zoneDistancePct(null, [99.5, 100.5]) === null, 'distance: no price = null');
+  // READY: qualified + fresh + inside zone
+  const ready = classifySignal(mkRec(), { px: 100.2, fresh: true }, NOW);
+  ok(ready.status === 'ready' && ready.eligible && ready.badge === 'Ready' && ready.distPct === 0, 'classify READY inside zone', JSON.stringify(ready));
+  const readyShort = classifySignal(mkRec({ direction: 'SHORT', invalidation: 103 }), { px: 99.8, fresh: true }, NOW);
+  ok(readyShort.status === 'ready' && readyShort.eligible, 'classify READY short inside zone');
+  // NEAR: qualified + fresh + outside zone (never eligible)
+  const near = classifySignal(mkRec(), { px: 100.85, fresh: true }, NOW);
+  ok(near.status === 'near' && !near.eligible && near.badge.includes('% to entry'), 'classify NEAR outside zone', near.badge);
+  ok(Math.abs((near.distPct ?? 9) - (0.35 / 100.85) * 100) < 0.01, 'near distance = 0.35% at px 100.85 vs zone hi 100.5', String(near.distPct));
+  // stale quote blocks even inside the zone
+  const stale = classifySignal(mkRec(), { px: 100.2, fresh: false, tsSec: NOW - 600 }, NOW);
+  ok(stale.status === 'blocked' && !stale.eligible && stale.badge === 'Entry zone', 'stale in-zone → blocked (Entry zone badge)', JSON.stringify(stale));
+  const noPx = classifySignal(mkRec(), { px: null, fresh: false }, NOW);
+  ok(noPx.status === 'blocked' && noPx.distPct === null, 'no price → Data blocked');
+  // WATCHING: candidate with soft reasons only
+  const watch = classifySignal(mkRec({ status: 'candidate', rejectionReasons: ['SCORE_BELOW_THRESHOLD'] }), { px: 110, fresh: true }, NOW);
+  ok(watch.status === 'watching' && !watch.eligible, 'candidate score< threshold → Watching', JSON.stringify(watch));
+  // BLOCKED: candidate/qualified hit by a hard gate — named badge
+  const blockedData = classifySignal(mkRec({ status: 'candidate', rejectionReasons: ['STALE_DATA'] }), { px: 100, fresh: true }, NOW);
+  ok(blockedData.status === 'blocked' && blockedData.badge === 'Data blocked', 'STALE_DATA → Data blocked', blockedData.badge);
+  const blockedRisk = classifySignal(mkRec({ status: 'candidate', rejectionReasons: ['RR_TOO_LOW'] }), { px: 100, fresh: true }, NOW);
+  ok(blockedRisk.status === 'blocked' && blockedRisk.badge === 'Risk blocked', 'RR_TOO_LOW → Risk blocked', blockedRisk.badge);
+  // EXPIRED bucket: expired / invalidated / closed
+  const exp = classifySignal(mkRec({ status: 'expired' }), { px: 100, fresh: true }, NOW);
+  ok(exp.status === 'expired' && exp.badge === 'Expired' && !exp.eligible, 'expired status → Expired');
+  const closed = classifySignal(mkRec({ status: 'closed', outcome: 'TP1' }), { px: 100, fresh: true }, NOW);
+  ok(closed.status === 'expired' && closed.badge.includes('Closed'), 'closed → Expired bucket with Closed badge', closed.badge);
+  // filters + counts reflect active filters
+  const items = [
+    { rec: mkRec(), cls: classifySignal(mkRec(), { px: 100.2, fresh: true }, NOW) },
+    { rec: mkRec({ direction: 'SHORT', episodeKey: 'ETHUSDT|SHORT|1H|bb-walk-short|1', symbol: 'ETHUSDT', archetype: 'bb-walk-short' }), cls: classifySignal(mkRec({ direction: 'SHORT' }), { px: 101, fresh: true }, NOW) },
+    { rec: mkRec({ status: 'candidate', rejectionReasons: ['SCORE_BELOW_THRESHOLD'], episodeKey: 'SOLUSDT|LONG|1H|momentum-long|2', symbol: 'SOLUSDT' }), cls: classifySignal(mkRec({ status: 'candidate', rejectionReasons: ['SCORE_BELOW_THRESHOLD'] }), { px: 100, fresh: true }, NOW) },
+  ] as never[];
+  const countsAll = countByStatus(items as never);
+  ok(countsAll.all === 3 && countsAll.ready === 1 && countsAll.near === 1 && countsAll.watching === 1, 'counts by status', JSON.stringify(countsAll));
+  const longOnly = applySignalFilters(items as never, { ...DEFAULT_SIGNAL_FILTERS, direction: 'LONG' }, NOW);
+  ok(longOnly.length === 2 && countByStatus(longOnly as never).all === 2, 'counts reflect direction filter');
+  const hiRr = applySignalFilters(items as never, { ...DEFAULT_SIGNAL_FILTERS, minRr: 2.5 }, NOW);
+  ok(hiRr.length === 0, 'min R:R filter excludes all below floor');
+  const oldOnly = applySignalFilters(items as never, { ...DEFAULT_SIGNAL_FILTERS, maxAgeSec: 1800 }, NOW);
+  ok(oldOnly.length === 0, 'age filter excludes 1h-old signals at <30m');
+  const sortedNear = sortSignalItems(items as never, 'nearest');
+  ok((sortedNear[0] as never as { cls: { status: string } }).cls.status === 'ready', 'sort nearest puts in-zone (0%) first');
+  const sortedScore = sortSignalItems(items as never, 'score');
+  ok(((sortedScore[0] as never as { rec: { score: number } }).rec.score ?? 0) >= 72, 'sort score puts highest first');
+  ok(familyOf('pullback-long') === 'trend' && familyOf('bb-walk-short') === 'volatility' && familyOf('vol-impulse-long') === 'volumeFlow', 'family mapping');
 }
 
 console.log(`\nTOTAL: ${pass} passed, ${fail} failed`);

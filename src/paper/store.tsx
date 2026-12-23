@@ -9,6 +9,7 @@ import type { SignalRecord } from '../signals/types';
 import { DEFAULT_SIGNAL_CONFIG, SCORING_VERSION } from '../signals/types';
 import { useLiveMarket } from '../market/store';
 import { useSignals } from '../signals/store';
+import { classifySignal } from '../signals/status';
 import { liveSpec } from '../backtest/runner';
 import { getBias } from '../market/bias';
 import { getArchetypeHistory } from '../backtest/lab';
@@ -344,17 +345,26 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
         if (attempted[key] !== undefined) continue;
         const qualified = rec.status === 'qualified' || rec.status === 'triggered' || rec.status === 'closed' || rec.events.some(e => e.kind === 'qualified');
         if (!qualified) continue;
+        // ELIGIBILITY RECHECK immediately before submitting: fresh quote inside
+        // the entry zone (READY). Near-entry/watching/blocked setups NEVER
+        // trigger an order here — and are not marked attempted, so a later
+        // scan can submit once price actually reaches the zone.
+        {
+          const pxNow = resolvePrice(rec.nativeSymbol ?? rec.symbol, rec.nativeSymbol);
+          if (!classifySignal(rec, { px: pxNow.px, fresh: pxNow.fresh }, nowSec).eligible) continue;
+        }
         attempted[key] = nowSec; attemptedChanged = true;
         const base = paperState ?? st;
         if (rec.provisional) { log(`Auto skipped ${rec.symbol}: provisional (forming-candle) signal.`); continue; }
-        const autoMinScore = Number(localStorage.getItem('quantpro.autoMinScore') || 70);
+        const rawAutoMin = Number(localStorage.getItem('quantpro.autoMinScore') || 45);
+        const autoMinScore = rawAutoMin === 70 ? 45 : rawAutoMin; // legacy 70 default migrated to 45 (matches Portfolio UI)
         if (rec.score < autoMinScore) { log(`Auto skipped ${rec.symbol}: score ${rec.score} below the auto-execution floor ${autoMinScore}.`); continue; }
-        if (localStorage.getItem('quantpro.histGate') !== '0') {
+        if (localStorage.getItem('quantpro.histGate') === '1') { // default OFF (matches UI)
           const h = getArchetypeHistory(rec.archetype, rec.direction);
           if (!h || h.n < 10) { log(`Auto skipped ${rec.symbol}: ${rec.archetype} ${rec.direction} unproven on sample history (n=${h?.n ?? 0} replay trades, needs >=10).`); continue; }
           if (h.avgR < 0) { log(`Auto skipped ${rec.symbol}: ${rec.archetype} ${rec.direction} sample expectancy ${h.avgR.toFixed(2)}R over ${h.n} replay trades.`); continue; }
         }
-        if (localStorage.getItem('quantpro.biasFilter') !== '0') {
+        if (localStorage.getItem('quantpro.biasFilter') === '1') { // default OFF (matches UI)
           const b = getBias();
           if (b && b.verdict !== 'Neutral' && ((b.verdict === 'Bullish') !== (rec.direction === 'LONG'))) {
             log(`Auto skipped ${rec.symbol}: counter to the ${b.verdict.toLowerCase()} market bias (${b.score > 0 ? '+' : ''}${b.score}).`); continue;
@@ -507,6 +517,10 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
     if (price.px === null) return { ok: false, message: `${REJECT_MESSAGES.INVALID_PRICE} No observed price for ${rec.symbol} (${price.source}).` };
     if (snapRef.current.snap.mode === 'live' && !price.fresh) {
       return { ok: false, message: `${REJECT_MESSAGES.STALE_PRICE} Last tick for ${rec.symbol} is not fresh (${price.source}).` };
+    }
+    // Immediate recheck at submit time: price must still be inside the entry zone.
+    if (price.px < rec.entryZone[0] || price.px > rec.entryZone[1]) {
+      return { ok: false, message: `Price ${price.px} is outside the entry zone ${rec.entryZone[0]}–${rec.entryZone[1]} — recheck failed, no order submitted.` };
     }
     return enterWith({
       episodeKey: `${rec.venue}|${rec.episodeKey}`, source: 'manual', label: rec.archetype,

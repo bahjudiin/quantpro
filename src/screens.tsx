@@ -15,10 +15,34 @@ import { useSignals } from './signals/store';
 import type { SignalRecord } from './signals/types';
 import { computeIndicators as sigIndicators } from './signals/indicators';
 import { SignalCard, EvidenceChips, GeometryGrid, EmptySignals, ReplayStatsPanel, archetypeLabel, statusInfo, fmtWhen } from './signals/SignalUi';
-import { VENUE_LABELS, type Instrument, type Ticker24, type VenueId } from './market/types';
+import { classifySignal, applySignalFilters, sortSignalItems, countByStatus, UI_STATUS_LABELS, STRATEGY_FAMILIES, DEFAULT_SIGNAL_FILTERS, type SignalUiFilters, type SignalSort, type SignalQuote, type UiSignalStatus, type ClassifiedItem } from './signals/status';
+import { VENUE_LABELS, type Instrument, type MarketSnapshot, type Ticker24, type VenueId } from './market/types';
+import type { MarketDataService } from './market/service';
 import { findUsdtPerp } from './market/adapters';
 import { Sparkline, CandleChart, ScoreRing, aggregate, fmtUsd, fmtPct, fmtPx } from './components';
 import { passesUniverseFilters, splitSampleSymbolForFilter, DEFAULT_UNIVERSE_FILTERS } from './settings/filters';
+
+/** Current quote for a record: live ticker (with freshness) or sample last close as-of sample end. */
+function quoteForRecord(
+  rec: SignalRecord, live: boolean, snap: MarketSnapshot, service: MarketDataService,
+  sampleBars: Record<string, Bar[]> | undefined, sampleNowSec: number,
+): SignalQuote {
+  if (live) {
+    const native = rec.nativeSymbol ?? rec.symbol;
+    const t = snap.tickers[native];
+    if (t && t.last !== null) return { px: t.last, fresh: service.isTickerFresh(t), tsSec: t.ts / 1000 };
+    const lp = service.priceForSampleSymbol(rec.symbol);
+    if (lp) return { px: lp.price, fresh: lp.fresh, tsSec: lp.ts / 1000 };
+    return { px: null, fresh: false };
+  }
+  const bars = sampleBars?.[rec.symbol];
+  if (bars && bars.length) {
+    const last = bars[bars.length - 1];
+    const tsSec = last[0] + 3600;
+    return { px: last[4], fresh: Math.abs(sampleNowSec - tsSec) <= 7200, tsSec };
+  }
+  return { px: null, fresh: false };
+}
 
 export interface ChartRoute { symbol: string; family?: string; signalId?: string; nativeSymbol?: string; venue?: VenueId; engineSignal?: SignalRecord; }
 type Data = AppDataT;
@@ -65,6 +89,50 @@ function venueShort(v: string): string {
 }
 
 /* ---------------- Market ---------------- */
+function MarketSignalSections({ live, snap, service, sampleBars, sampleNowSec, threshold, openChart }: {
+  live: boolean; snap: MarketSnapshot; service: MarketDataService; sampleBars: Record<string, Bar[]>;
+  sampleNowSec: number; threshold: number; openChart: (r: ChartRoute) => void;
+}) {
+  const sig = useSignals();
+  useEffect(() => { sig.primeSample(); }, [sig.primeSample]);
+  const nowSec = live ? Date.now() / 1000 : sampleNowSec;
+  const items: ClassifiedItem[] = sig.records.map(rec => ({ rec, cls: classifySignal(rec, quoteForRecord(rec, live, snap, service, sampleBars, sampleNowSec), nowSec, threshold) }));
+  const ready = items.filter(i => i.cls.status === 'ready').sort((a, b) => b.rec.score - a.rec.score).slice(0, 3);
+  const near = items.filter(i => i.cls.status === 'near').sort((a, b) => (a.cls.distPct ?? 1e9) - (b.cls.distPct ?? 1e9)).slice(0, 3);
+  const gotoStatus = (status: UiSignalStatus) => {
+    try {
+      const prev = JSON.parse(localStorage.getItem('quantpro.signalsUi.v1') || '{}') as Record<string, unknown>;
+      localStorage.setItem('quantpro.signalsUi.v1', JSON.stringify({ ...prev, status }));
+    } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent('qp:signals-status', { detail: { status } }));
+    window.dispatchEvent(new CustomEvent('qp:nav', { detail: { tab: 'signals' } }));
+  };
+  if (sig.records.length === 0 && !sig.scanning) return null;
+  const row = (i: ClassifiedItem) => (
+    <button key={`${i.rec.venue}|${i.rec.episodeKey}`} type="button" className="card pad sg-mktrow" onClick={() => openChart({ symbol: i.rec.symbol, nativeSymbol: i.rec.nativeSymbol, family: i.rec.archetype, engineSignal: i.rec })}>
+      <span className="grow" style={{ textAlign: 'left', minWidth: 0 }}>
+        <b>{i.rec.symbol.replace('USDT', '/USDT')}</b>{' '}
+        <span className={`tag ${i.rec.direction === 'LONG' ? 'long' : 'short'}`}>{i.rec.direction}</span>{' '}
+        <span className="muted small">{i.rec.venue === 'sample' ? 'Sample' : i.rec.venue.toUpperCase()} · {i.rec.timeframe} · score {i.rec.score}</span>
+      </span>
+      <span className={`sg-badge ${i.cls.status}`}>{i.cls.badge}</span>
+    </button>
+  );
+  return (
+    <div style={{ marginTop: 14 }}>
+      <div className="row between"><h3 className="sect" style={{ margin: 0 }}>Top Ready</h3><button type="button" className="btn small" onClick={() => gotoStatus('ready')}>See All</button></div>
+      {ready.length > 0
+        ? <div className="list" style={{ marginTop: 8 }}>{ready.map(row)}</div>
+        : <p className="muted small" style={{ marginTop: 6 }}>{sig.scanning ? 'Scanning for ready setups…' : 'No ready setups right now — a setup is Ready only when validated, fresh-quoted and inside its entry zone.'}</p>}
+      <div className="row between" style={{ marginTop: 14 }}><h3 className="sect" style={{ margin: 0 }}>Approaching Entry</h3><button type="button" className="btn small" onClick={() => gotoStatus('near')}>See All</button></div>
+      {near.length > 0
+        ? <div className="list" style={{ marginTop: 8 }}>{near.map(row)}</div>
+        : <p className="muted small" style={{ marginTop: 6 }}>{sig.scanning ? 'Scanning…' : 'No qualified setups approaching their entry zone.'}</p>}
+      <p className="muted small" style={{ marginTop: 6 }}>Ready = validated + fresh + inside the zone. Approaching setups are never executable (and never auto-traded).</p>
+    </div>
+  );
+}
+
 export function MarketScreen({ data, openChart }: { data: Data; openChart: (r: ChartRoute) => void }) {
   const { ui, update } = useUi();
   const { snap, service } = useLiveMarket();
@@ -202,6 +270,7 @@ export function MarketScreen({ data, openChart }: { data: Data; openChart: (r: C
       </div>
       {!live && <p className="muted small" style={{ marginTop: 6 }}>Bundled historical bars (Binance Vision archives). Venue selection applies in Live futures mode.</p>}
       <p className="muted small" style={{ marginTop: 4 }}>Universe: {ui.universe === 'majors' ? 'majors' : 'all'} · quote {ui.universeFilters.quote}{ui.universeFilters.minTurnoverUsd > 0 ? ` · min turnover $${ui.universeFilters.minTurnoverUsd.toLocaleString()}` : ''}{ui.universeFilters.includeSymbols.length ? ` · incl ${ui.universeFilters.includeSymbols.length}` : ''}{ui.universeFilters.excludeSymbols.length ? ` · excl ${ui.universeFilters.excludeSymbols.length}` : ''} — applied when scanning live signals.</p>
+      <MarketSignalSections live={live} snap={snap} service={service} sampleBars={data.market.symbols} sampleNowSec={Date.parse(endIso) / 1000} threshold={ui.signalEngine.scoreThreshold} openChart={openChart} />
 
       {live && snap.status === 'unavailable' && (
         <div className="card pad" role="alert" style={{ marginTop: 12 }}>
@@ -389,69 +458,87 @@ export function SignalsScreen({ data, openChart }: { data: Data; openChart: (r: 
   return (
     <div>
       <h1 className="largetitle">Signals</h1>
-      <SignalEngineView openChart={openChart} sampleNowSec={Date.parse(data.market.sample_end) / 1000} />
+      <SignalEngineView openChart={openChart} sampleNowSec={Date.parse(data.market.sample_end) / 1000} sampleBars={data.market.symbols} />
     </div>
   );
 }
-function SignalEngineView({ openChart, sampleNowSec }: { openChart: (r: ChartRoute) => void; sampleNowSec?: number }) {
+function SignalEngineView({ openChart, sampleNowSec, sampleBars }: { openChart: (r: ChartRoute) => void; sampleNowSec?: number; sampleBars?: Record<string, Bar[]> }) {
   const { ui, update } = useUi();
   const sig = useSignals();
   useEffect(() => { sig.primeSample(); }, [sig.primeSample]);
-  const [filter, setFilter] = useState<'active' | 'qualified' | 'candidates' | 'history'>('active');
-  const dirF = ui.signalFilters.direction;
-  const setDirF = (d: 'ALL' | 'LONG' | 'SHORT') => update({ signalFilters: { ...ui.signalFilters, direction: d } });
+  const SIGUI_LS = 'quantpro.signalsUi.v1';
+  interface SigUiState { status: UiSignalStatus | 'all'; sort: SignalSort; filters: SignalUiFilters }
+  const loadSigUi = (): SigUiState => {
+    const def: SigUiState = { status: 'all', sort: 'nearest', filters: { ...DEFAULT_SIGNAL_FILTERS, direction: ui.signalFilters.direction } };
+    try {
+      const raw = JSON.parse(localStorage.getItem(SIGUI_LS) || 'null') as Partial<SigUiState> | null;
+      if (raw && typeof raw === 'object') {
+        return {
+          status: (raw.status as SigUiState['status']) ?? def.status,
+          sort: (raw.sort === 'newest' || raw.sort === 'score' || raw.sort === 'nearest') ? raw.sort : def.sort,
+          filters: { ...def.filters, ...(raw.filters ?? {}) },
+        };
+      }
+    } catch { /* ignore */ }
+    return def;
+  };
+  const [sg, setSg] = useState<SigUiState>(loadSigUi);
+  useEffect(() => { try { localStorage.setItem(SIGUI_LS, JSON.stringify(sg)); } catch { /* ignore */ } }, [sg]);
+  useEffect(() => {
+    const h = (e: Event) => { const st = (e as CustomEvent).detail?.status as UiSignalStatus | undefined; if (st) setSg(s => ({ ...s, status: st })); };
+    window.addEventListener('qp:signals-status', h);
+    return () => window.removeEventListener('qp:signals-status', h);
+  }, []);
+  const patchFilters = (p: Partial<SignalUiFilters>) => {
+    const filters = { ...sg.filters, ...p };
+    setSg({ ...sg, filters });
+    if (p.direction) update({ signalFilters: { ...ui.signalFilters, direction: p.direction } });
+  };
+  const resetSigUi = () => {
+    setSg({ status: 'all', sort: 'nearest', filters: { ...DEFAULT_SIGNAL_FILTERS } });
+    try { localStorage.removeItem(SIGUI_LS); } catch { /* ignore */ }
+    update({ signalFilters: { ...ui.signalFilters, direction: 'ALL' } });
+  };
   const [showSuppressed, setShowSuppressed] = useState(false);
-  const [hiOnly, setHiOnly] = useState(false);
   const { snap: mktSnap, service: mktService } = useLiveMarket();
   const bias = useBias();
   const [biasFilter, setBiasFilter] = useState(() => { try { return localStorage.getItem('quantpro.biasFilter') !== '0'; } catch { return true; } });
   useEffect(() => { void refreshBias(mktSnap, mktService); }, [mktSnap, mktService]);
   const [q, setQ] = useState('');
   const [shownCount, setShownCount] = useState(200);
-  useEffect(() => { setShownCount(200); }, [filter, dirF, hiOnly, q, showSuppressed, biasFilter]);
+  useEffect(() => { setShownCount(200); }, [sg, q, showSuppressed, biasFilter]);
   const live = sig.mode === 'live';
   const recs = sig.records; // aggregated across exchanges + timeframes; confluence shown as card badges
-  const grp = (r: SignalRecord): 'qualified' | 'candidates' | 'history' =>
-    r.status === 'closed' || r.status === 'expired' || r.status === 'invalidated' ? 'history'
-    : r.status === 'candidate' ? 'candidates' : 'qualified';
-  const counts = {
-    active: recs.filter(r => grp(r) !== 'history').length,
-    qualified: recs.filter(r => grp(r) === 'qualified').length,
-    candidates: recs.filter(r => r.status === 'candidate').length,
-    history: recs.filter(r => grp(r) === 'history').length,
-  };
-  const nHi = recs.filter(r => r.score >= 70).length;
-  const nLong = recs.filter(r => r.direction === 'LONG').length;
-  const nShort = recs.filter(r => r.direction === 'SHORT').length;
-  const rank = (r: SignalRecord) => r.status === 'triggered' ? 0 : r.status === 'qualified' ? 1 : r.status === 'candidate' ? 2 : r.status === 'closed' ? 3 : r.status === 'invalidated' ? 4 : 5;
-  const shownRaw = recs
-    .filter(r => filter === 'active' ? grp(r) !== 'history' : filter === 'qualified' ? grp(r) === 'qualified' : filter === 'candidates' ? r.status === 'candidate' : grp(r) === 'history')
-    .filter(r => dirF === 'ALL' || r.direction === dirF)
-    .filter(r => !hiOnly || r.score >= 70)
-    .filter(r => !q || r.symbol.toLowerCase().includes(q.toLowerCase()) || r.archetype.includes(q.toLowerCase()))
-    .sort((a, b) => rank(a) - rank(b) || b.score - a.score || b.qualifiedAtSec - a.qualifiedAtSec);
-  const shown = (() => {
-    if (!biasFilter || !bias || bias.verdict === 'Neutral') return shownRaw;
-    const want = bias.verdict === 'Bullish' ? 'LONG' : 'SHORT';
-    return [...shownRaw.filter(r => r.direction === want), ...shownRaw.filter(r => r.direction !== want)];
-  })();
+  const threshold = ui.signalEngine.scoreThreshold;
+  const nowSec = live ? Date.now() / 1000 : (sampleNowSec ?? 0);
+  const allItems: ClassifiedItem[] = recs.map(rec => ({
+    rec,
+    cls: classifySignal(rec, quoteForRecord(rec, live, mktSnap, mktService, sampleBars, sampleNowSec ?? 0), nowSec, threshold),
+  }));
+  const filtered = applySignalFilters(allItems, { ...sg.filters, query: q }, nowSec);
+  const counts = countByStatus(filtered);
+  const byStatus = sg.status === 'all' ? filtered : filtered.filter(i => i.cls.status === sg.status);
+  const sorted = sortSignalItems(byStatus, sg.sort);
+  const shownItems0 = (!biasFilter || !bias || bias.verdict === 'Neutral')
+    ? sorted
+    : (() => { const want = bias.verdict === 'Bullish' ? 'LONG' : 'SHORT'; return [...sorted.filter(i => i.rec.direction === want), ...sorted.filter(i => i.rec.direction !== want)]; })();
   // Correlation cap (More -> Scoring): at most N active signals per symbol+direction
   // stay visible; the rest are suppressed (never deleted) behind an explicit toggle.
   const cap = ui.scoring.correlationCapPerSymbol;
-  const capped = (() => {
-    if (cap <= 0 || filter === 'history') return { visible: shown, suppressed: [] as SignalRecord[] };
+  const cappedItems = (() => {
+    if (cap <= 0 || sg.status === 'expired') return { visible: shownItems0, suppressed: [] as ClassifiedItem[] };
     const seen = new Map<string, number>();
-    const visible: SignalRecord[] = []; const suppressed: SignalRecord[] = [];
-    for (const r of shown) {
-      const k = `${r.symbol}|${r.direction}`;
+    const visible: ClassifiedItem[] = []; const suppressed: ClassifiedItem[] = [];
+    for (const it of shownItems0) {
+      const k = `${it.rec.symbol}|${it.rec.direction}`;
       const n = seen.get(k) ?? 0;
-      if (n < cap) { visible.push(r); seen.set(k, n + 1); } else suppressed.push(r);
+      if (n < cap) { visible.push(it); seen.set(k, n + 1); } else suppressed.push(it);
     }
     return { visible, suppressed };
   })();
-  const shownCapped = showSuppressed ? [...capped.visible, ...capped.suppressed] : capped.visible;
+  const shownCapped = showSuppressed ? [...cappedItems.visible, ...cappedItems.suppressed] : cappedItems.visible;
   // Rank by composite score within the currently visible list (for #1/#2/#3 pills).
-  const scoreRank = new Map([...shownCapped].sort((a, b) => b.score - a.score).map((r, i) => [`${r.venue}|${r.episodeKey}`, i + 1] as const));
+  const scoreRank = new Map(shownCapped.map(i => i.rec).sort((a, b) => b.score - a.score).map((r, i) => [`${r.venue}|${r.episodeKey}`, i + 1] as const));
   const openEngineChart = (rec: SignalRecord) => openChart({ symbol: rec.symbol, nativeSymbol: rec.nativeSymbol, family: rec.archetype, engineSignal: rec });
   const setMode = (mode: 'live' | 'sample') => update({ market: { ...ui.market, mode } });
   return (
@@ -485,39 +572,65 @@ function SignalEngineView({ openChart, sampleNowSec }: { openChart: (r: ChartRou
           {sig.summary.provisional ? ' · includes PROVISIONAL forming-candle evaluations' : ''}
         </p>
       )}
-      <div className="seg sm" role="tablist" aria-label="Signal status" style={{ marginTop: 12 }}>
-        <button role="tab" aria-selected={filter === 'active'} className={filter === 'active' ? 'on' : ''} onClick={() => setFilter('active')}>Active<span className="segcnt">{counts.active}</span></button>
-        <button role="tab" aria-selected={filter === 'qualified'} className={filter === 'qualified' ? 'on' : ''} onClick={() => setFilter('qualified')}>Qualified<span className="segcnt">{counts.qualified}</span></button>
-        <button role="tab" aria-selected={filter === 'candidates'} className={filter === 'candidates' ? 'on' : ''} onClick={() => setFilter('candidates')}>Candidates<span className="segcnt">{counts.candidates}</span></button>
-        <button role="tab" aria-selected={filter === 'history'} className={filter === 'history' ? 'on' : ''} onClick={() => setFilter('history')}>History<span className="segcnt">{counts.history}</span></button>
+      <div className="sg-tabs" role="tablist" aria-label="Signal status" style={{ marginTop: 12 }}>
+        {(['all', 'ready', 'near', 'watching', 'blocked', 'expired'] as const).map(st => (
+          <button key={st} type="button" role="tab" aria-selected={sg.status === st} className={`sg-tab ${sg.status === st ? 'on' : ''}`} onClick={() => setSg({ ...sg, status: st })}>
+            {st === 'all' ? 'All' : UI_STATUS_LABELS[st]}<span className="sg-cnt">{st === 'all' ? counts.all : counts[st]}</span>
+          </button>
+        ))}
       </div>
-      <div className="row gap" style={{ marginTop: 8 }}>
-        <div className="pills grow">
-          <button className={`pillbtn ${dirF === 'ALL' ? 'on' : ''}`} onClick={() => setDirF('ALL')}>All dirs</button>
-          <button className={`pillbtn ${dirF === 'LONG' ? 'on' : ''}`} onClick={() => setDirF('LONG')}>LONG ({nLong})</button>
-          <button className={`pillbtn ${dirF === 'SHORT' ? 'on' : ''}`} onClick={() => setDirF('SHORT')}>SHORT ({nShort})</button>
-          <button className={`pillbtn ${hiOnly ? 'on' : ''}`} aria-pressed={hiOnly} onClick={() => setHiOnly(v => !v)} title="Show only signals scoring 70 or higher on the composite heuristic score (0-100, versioned)">★ Score ≥70 ({nHi})</button>
-          <span className={`pill ${bias && bias.verdict === 'Bullish' ? 'live' : bias && bias.verdict === 'Bearish' ? 'bad' : ''}`} title={bias ? bias.stance : 'Computing market bias…'}>{bias ? `Bias ${bias.verdict === 'Bullish' ? '▲' : bias.verdict === 'Bearish' ? '▼' : '●'} ${bias.verdict} ${bias.score > 0 ? '+' : ''}${bias.score}` : 'Bias …'}</span>
-          <button type="button" className={`pillbtn ${biasFilter ? 'on' : ''}`} aria-pressed={biasFilter} title="Show signals aligned with the market bias first; auto-execution skips counter-trend signals" onClick={() => { const v = !biasFilter; setBiasFilter(v); try { localStorage.setItem('quantpro.biasFilter', v ? '1' : '0'); } catch { /* ignore */ } }}>Bias filter</button>
-        </div>
+      <div className="sg-filters" aria-label="Signal filters">
+        <label className="sg-f"><span>Exchange</span><select className="sel" aria-label="Exchange" value={sg.filters.venue} onChange={e => patchFilters({ venue: e.target.value })}>
+          <option value="ALL">All exchanges</option><option value="sample">Sample</option><option value="okx">OKX</option><option value="binance">Binance</option><option value="bybit">Bybit</option></select></label>
+        <label className="sg-f"><span>Direction</span><select className="sel" aria-label="Direction" value={sg.filters.direction} onChange={e => patchFilters({ direction: e.target.value as SignalUiFilters['direction'] })}>
+          <option value="ALL">All dirs</option><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select></label>
+        <label className="sg-f"><span>Timeframe</span><select className="sel" aria-label="Timeframe" value={sg.filters.timeframe} onChange={e => patchFilters({ timeframe: e.target.value })}>
+          <option value="ALL">All TFs</option><option value="1H">1H</option><option value="4H">4H</option><option value="1D">1D</option></select></label>
+        <label className="sg-f"><span>Family</span><select className="sel" aria-label="Strategy family" value={sg.filters.family} onChange={e => patchFilters({ family: e.target.value })}>
+          <option value="ALL">All families</option>
+          {STRATEGY_FAMILIES.map(f => <option key={f} value={f}>{({ trend: 'Trend', momentum: 'Momentum', structure: 'Structure', volumeFlow: 'Volume flow', volatility: 'Volatility' } as Record<string, string>)[f] ?? f}</option>)}
+        </select></label>
+        <label className="sg-f"><span>Min R:R</span><select className="sel" aria-label="Minimum R:R" value={String(sg.filters.minRr)} onChange={e => patchFilters({ minRr: Number(e.target.value) })}>
+          <option value="0">Any R:R</option><option value="1.5">≥ 1.5</option><option value="2">≥ 2.0</option><option value="2.5">≥ 2.5</option><option value="3">≥ 3.0</option></select></label>
+        <label className="sg-f"><span>Score</span><select className="sel" aria-label="Minimum score" value={String(sg.filters.minScore)} onChange={e => patchFilters({ minScore: Number(e.target.value) })}>
+          <option value="0">Any score</option><option value="45">≥ 45</option><option value="60">≥ 60</option><option value="70">≥ 70</option><option value="80">≥ 80</option></select></label>
+        <label className="sg-f"><span>Age</span><select className="sel" aria-label="Maximum age" value={sg.filters.maxAgeSec === null ? '' : String(sg.filters.maxAgeSec)} onChange={e => patchFilters({ maxAgeSec: e.target.value === '' ? null : Number(e.target.value) })}>
+          <option value="">Any age</option><option value="3600">&lt; 1h</option><option value="21600">&lt; 6h</option><option value="86400">&lt; 24h</option><option value="604800">&lt; 7d</option></select></label>
+        <label className="sg-f"><span>Liquidity</span><select className="sel" aria-label="Minimum liquidity" value={String(sg.filters.minLiquidity)} onChange={e => patchFilters({ minLiquidity: Number(e.target.value) })}>
+          <option value="0">Any liquidity</option><option value="100000">≥ $100k</option><option value="1000000">≥ $1M</option><option value="10000000">≥ $10M</option></select></label>
+      </div>
+      <div className="row gap" style={{ marginTop: 2, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span className={`pill ${bias && bias.verdict === 'Bullish' ? 'live' : bias && bias.verdict === 'Bearish' ? 'bad' : ''}`} title={bias ? bias.stance : 'Computing market bias…'}>{bias ? `Bias ${bias.verdict === 'Bullish' ? '▲' : bias.verdict === 'Bearish' ? '▼' : '●'} ${bias.verdict} ${bias.score > 0 ? '+' : ''}${bias.score}` : 'Bias …'}</span>
+        <button type="button" className={`pillbtn ${biasFilter ? 'on' : ''}`} aria-pressed={biasFilter} title="Show signals aligned with the market bias first; auto-execution skips counter-trend signals" onClick={() => { const v = !biasFilter; setBiasFilter(v); try { localStorage.setItem('quantpro.biasFilter', v ? '1' : '0'); } catch { /* ignore */ } }}>Bias filter</button>
+        <button type="button" className="btn small" onClick={resetSigUi}>Reset</button>
+        <span className="muted small grow" style={{ textAlign: 'right', minWidth: 'auto' }}>{shownCapped.length} shown · {filtered.length} filtered</span>
       </div>
       <input className="search" placeholder="Search symbol or setup…" value={q} onChange={e => setQ(e.target.value)} aria-label="Search engine signals" />
+      <div className="row gap" style={{ marginTop: 2, alignItems: 'center' }}>
+        <span className="muted small">Sort</span>
+        <div className="seg sm grow" role="tablist" aria-label="Sort signals">
+          <button type="button" role="tab" aria-selected={sg.sort === 'nearest'} className={sg.sort === 'nearest' ? 'on' : ''} onClick={() => setSg({ ...sg, sort: 'nearest' })}>Nearest entry</button>
+          <button type="button" role="tab" aria-selected={sg.sort === 'newest'} className={sg.sort === 'newest' ? 'on' : ''} onClick={() => setSg({ ...sg, sort: 'newest' })}>Newest</button>
+          <button type="button" role="tab" aria-selected={sg.sort === 'score'} className={sg.sort === 'score' ? 'on' : ''} onClick={() => setSg({ ...sg, sort: 'score' })}>Score</button>
+        </div>
+      </div>
+      <p className="muted small" style={{ marginTop: 6 }}>Distance is entry proximity only — never a win probability. Only Ready signals (fresh + inside the zone) are executable or auto-traded.</p>
       <div className="list">
-        {shownCapped.slice(0, shownCount).map(rec => <SignalCard key={`${rec.venue}|${rec.episodeKey}`} rec={rec} onChart={openEngineChart} nowSec={live ? undefined : sampleNowSec} rank={scoreRank.get(`${rec.venue}|${rec.episodeKey}`)} />)}
+        {shownCapped.slice(0, shownCount).map(({ rec, cls }) => <SignalCard key={`${rec.venue}|${rec.episodeKey}`} rec={rec} onChart={openEngineChart} nowSec={live ? undefined : sampleNowSec} rank={scoreRank.get(`${rec.venue}|${rec.episodeKey}`)} quote={quoteForRecord(rec, live, mktSnap, mktService, sampleBars, sampleNowSec ?? 0)} cls={cls} spark={sig.sparkFor(`${rec.symbol}|${rec.timeframe}`)} />)}
         {shownCount < shownCapped.length && (
           <button className="btn grow" style={{ width: '100%' }} onClick={() => setShownCount(n => n + 200)}>
             Show more signals ({(shownCapped.length - shownCount).toLocaleString()} more)
           </button>
         )}
-        {capped.suppressed.length > 0 && (
+        {cappedItems.suppressed.length > 0 && (
           <div className="card pad" role="status">
-            <b>{capped.suppressed.length} signal(s) suppressed by the correlation cap</b>
+            <b>{cappedItems.suppressed.length} signal(s) suppressed by the correlation cap</b>
             <p className="small muted" style={{ margin: '4px 0 8px' }}>Cap is {cap} active signal(s) per symbol+direction. Suppressed cards share a symbol cluster with higher-ranked setups; they are hidden, not deleted.</p>
-            <button className="btn small" aria-expanded={showSuppressed} onClick={() => setShowSuppressed(v => !v)}>{showSuppressed ? 'Hide suppressed signals' : `Show ${capped.suppressed.length} suppressed signal(s)`}</button>
+            <button className="btn small" aria-expanded={showSuppressed} onClick={() => setShowSuppressed(v => !v)}>{showSuppressed ? 'Hide suppressed signals' : `Show ${cappedItems.suppressed.length} suppressed signal(s)`}</button>
           </div>
         )}
-        {shown.length === 0 && recs.length === 0 && !sig.scanning && <EmptySignals summary={sig.summary} />}
-        {shown.length === 0 && recs.length > 0 && <p className="muted">No signals match the current filters.</p>}
+        {shownCapped.length === 0 && recs.length === 0 && !sig.scanning && <EmptySignals summary={sig.summary} />}
+        {shownCapped.length === 0 && recs.length > 0 && <p className="muted">No signals match the current filters and status.</p>}
       </div>
       {sig.stats && sig.stats.length > 0 && (
         <details style={{ marginTop: 14 }}>

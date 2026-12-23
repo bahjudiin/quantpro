@@ -340,3 +340,25 @@ input[type="checkbox"]{width:20px;height:20px;min-height:0;flex:none;accent-colo
   .tabbar{left:0;right:auto;transform:none;width:92px;top:0;bottom:0;height:100dvh;flex-direction:column;justify-content:flex-start;border-top:0;border-right:1px solid var(--line);padding:16px 8px}
   .tabbar button{flex:none;width:100%;padding:10px 2px}
 }
+
+/* Signals redesign: scrollable status tabs, filter bar, status badges */
+.sg-tabs{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.sg-tabs::-webkit-scrollbar{display:none}
+.sg-tab{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:40px;padding:9px 15px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--txt);font-size:14px;font-weight:650;cursor:pointer}
+.sg-tab.on{background:var(--blu);border-color:var(--blu);color:#fff}
+.sg-cnt{font-size:11px;font-weight:800;background:color-mix(in srgb,var(--txt) 14%,transparent);border-radius:999px;padding:1px 7px}
+.sg-tab.on .sg-cnt{background:rgba(255,255,255,.28)}
+.sg-filters{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 10px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.sg-filters::-webkit-scrollbar{display:none}
+.sg-f{flex:none;display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--mut);font-weight:650}
+.sg-f .sel{width:auto;min-height:40px;padding:9px 12px;border-radius:12px;font-size:14px}
+.sg-badge{flex:none;font-size:11px;font-weight:800;letter-spacing:.02em;padding:4px 9px;border-radius:999px;white-space:nowrap}
+.sg-badge.ready{background:var(--grn);color:#04140a}
+.sg-badge.near{background:color-mix(in srgb,var(--blu) 22%,transparent);color:var(--blu)}
+.sg-badge.watching{background:color-mix(in srgb,var(--txt) 12%,transparent);color:var(--mut)}
+.sg-badge.blocked{background:color-mix(in srgb,var(--red) 18%,transparent);color:var(--red)}
+.sg-badge.expired{background:color-mix(in srgb,var(--txt) 10%,transparent);color:var(--mut)}
+.sg-why{margin:6px 0 0;font-size:13px;color:var(--amb)}
+.sg-reasons{margin-top:6px;flex-wrap:wrap}
+.sg-spark{display:block;width:78px;flex:none}
+.sg-mktrow{display:flex;align-items:center;gap:10px;width:100%;text-align:left;min-height:52px;cursor:pointer}

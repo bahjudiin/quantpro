@@ -36,6 +36,7 @@ interface SignalCtx {
   scanNow: () => Promise<void>;
   patchLive: () => Promise<void>;
   primeSample: () => void;
+  sparkFor: (key: string) => number[]; // last-24 closes per `${symbol}|${tf}` for card sparklines (real bars only)
   lastError: string | null;
 }
 
@@ -227,6 +228,8 @@ export function SignalProvider({ sampleBars, children }: { sampleBars: Record<st
   const [liveRecords, setLiveRecords] = useState<SignalRecord[]>(loadLiveRecords);
   const [samplePrimed, setSamplePrimed] = useState(false);
   const primeSample = useCallback(() => setSamplePrimed(true), []);
+  const sparksRef = useRef(new Map<string, number[]>());
+  const sparkFor = useCallback((key: string) => sparksRef.current.get(key) ?? [], []);
   const [liveSummary, setLiveSummary] = useState<ScanSummary | null>(null);
   const [liveStats, setLiveStats] = useState<ReplayResult['stats'] | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -256,6 +259,9 @@ export function SignalProvider({ sampleBars, children }: { sampleBars: Record<st
         const { base, quote } = { base: sym.toUpperCase().replace(/USDT$/, ''), quote: 'USDT' };
         if (!passesUniverseFilters({ symbol: sym, base, quote, turnoverUsd: null }, ui.universeFilters, ui.universe === 'majors')) continue;
         barsBySymbol[sym] = tf === '4H' ? aggregate(bars, '4H') : bars;
+      }
+      for (const [sym, bars] of Object.entries(barsBySymbol)) {
+        sparksRef.current.set(`${sym}|${tf}`, bars.slice(-24).map(b => b[4]));
       }
       if (!Object.keys(barsBySymbol).length) {
         throw new Error('No bundled sample symbols pass your current universe filters (More -> Market universe). Adjust quote/contract/include/exclude filters and rescan.');
@@ -304,6 +310,7 @@ export function SignalProvider({ sampleBars, children }: { sampleBars: Record<st
             const fetched = await service.getKlinesForVenue(job.venue, native, job.tf, 400, 20000);
             const bars = provisional ? fetched : fetched.slice(0, -1); // closed candles only (last fetched bar may be forming)
             if (bars && bars.length) lastBarRef.current.set(`${job.venue}|${native}|${job.tf}`, bars[bars.length - 1][0]);
+            if (bars && bars.length) sparksRef.current.set(`${native}|${job.tf}`, bars.slice(-24).map(b => b[4]));
             if (!bars || bars.length < cfg.minBars) {
               rejectionCounts['INSUFFICIENT_HISTORY'] = (rejectionCounts['INSUFFICIENT_HISTORY'] ?? 0) + 1;
               continue;
@@ -427,6 +434,7 @@ export function SignalProvider({ sampleBars, children }: { sampleBars: Record<st
         const lastClosed = bars[bars.length - 1][0];
         if (lastBarRef.current.get(`${job.venue}|${native}|${job.tf}`) === lastClosed) continue; // nothing new closed: skip
         lastBarRef.current.set(`${job.venue}|${native}|${job.tf}`, lastClosed);
+        sparksRef.current.set(`${native}|${job.tf}`, (bars as Bar[]).slice(-24).map(b => b[4]));
         try {
           const res = await runReplay({ barsBySymbol: { [native]: bars as Bar[] }, cfg: c, tf: job.tf, sourceLabel: `${job.venue} live patch` });
           for (const rep of res.records) {
@@ -500,7 +508,7 @@ export function SignalProvider({ sampleBars, children }: { sampleBars: Record<st
 
   const value: SignalCtx = {
     mode, records, summary, stats, tf, setTf, provisional, setProvisional,
-    scanning, progress, scanNow, patchLive, primeSample, lastError,
+    scanning, progress, scanNow, patchLive, primeSample, sparkFor, lastError,
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
