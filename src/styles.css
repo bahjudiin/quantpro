@@ -333,3 +333,10 @@ input[type="checkbox"]{width:20px;height:20px;min-height:0;flex:none;accent-colo
 .biasverdict.bearish{color:var(--red);border-color:color-mix(in srgb,var(--red) 50%,transparent)}
 .sigcard.counter-bias{opacity:.72}
 .sigcard.counter-bias.top-pick{opacity:1}
+
+.avatar{width:44px;height:44px;border-radius:50%;background:var(--grn);color:#04140a;display:grid;place-items:center;font-weight:800;font-size:18px;flex:none}
+@media (min-width:1024px){
+  .phone{max-width:1400px;margin:0 auto 0 92px}
+  .tabbar{left:0;right:auto;transform:none;width:92px;top:0;bottom:0;height:100dvh;flex-direction:column;justify-content:flex-start;border-top:0;border-right:1px solid var(--line);padding:16px 8px}
+  .tabbar button{flex:none;width:100%;padding:10px 2px}
+}

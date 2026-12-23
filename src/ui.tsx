@@ -72,6 +72,7 @@ export interface UiState {
   savedFilters: SavedFilter[];
   market: MarketPrefs;
   meta: { rev: number; updatedAtMs: number }; // settings version control: revision counter + last-change stamp
+  displayName: string; // profile display name (More → Account); '' falls back to "QuantPro user"
 }
 
 export const DEFAULT_CHART_PREFS: ChartPrefs = {
@@ -96,6 +97,7 @@ export const DEFAULT_UI_STATE: UiState = {
   savedFilters: [],
   market: { mode: 'live', venue: 'auto', fallbackVenue: 'none', transport: 'auto', proxyBase: '' },
   meta: { rev: 1, updatedAtMs: 0 },
+  displayName: '',
 };
 
 const KEY = 'quantpro.ui.v1';
@@ -163,9 +165,11 @@ export function sanitizeUiState(raw: unknown): UiState {
     rev: typeof rawMeta.rev === 'number' && Number.isFinite(rawMeta.rev) && rawMeta.rev >= 1 ? Math.floor(rawMeta.rev) : d.meta.rev,
     updatedAtMs: typeof rawMeta.updatedAtMs === 'number' && Number.isFinite(rawMeta.updatedAtMs) && rawMeta.updatedAtMs >= 0 ? Math.floor(rawMeta.updatedAtMs) : d.meta.updatedAtMs,
   };
+  const displayName = typeof p.displayName === 'string' ? p.displayName.replace(/\s+/g, ' ').trim().slice(0, 24) : d.displayName;
   return {
     version: 2,
     meta,
+    displayName,
     themePref,
     density: p.density === 'compact' ? 'compact' : 'comfortable',
     chart: {

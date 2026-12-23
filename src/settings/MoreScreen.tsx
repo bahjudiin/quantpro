@@ -2,13 +2,14 @@
 // that do something real: appearance, alert preferences, backup export and
 // a confirmed data reset. Defaults for removed surfaces (scoring weights,
 // universe filters, signal gates) remain in the UI store and keep applying.
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppData as AppDataT } from '../data';
-import { useUi, type ThemePref } from '../ui';
+import { sanitizeUiState, useUi, type ThemePref } from '../ui';
 import { usePaper } from '../paper/store';
 import { useLiveTrade } from '../live/store';
 import { clearDiagErrors, formatDiagLog, useDiagEntries } from '../diag';
-import { buildFullBackup, APP_VERSION } from './backup';
+import { buildFullBackup, validateImportFile, APP_VERSION } from './backup';
+import type { PaperSettings } from '../paper/types';
 import { ensurePersistentStorage, isStoragePersisted, promptInstall, storageUsageText, useInstallState } from '../pwa';
 
 type Data = AppDataT;
@@ -124,6 +125,25 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
     }
   };
 
+  const importFileRef = useRef<HTMLInputElement | null>(null);
+
+  const doImportFile = async (f: File | undefined) => {
+    if (!f) return;
+    try {
+      const parsed = JSON.parse(await f.text()) as unknown;
+      const result = validateImportFile(parsed);
+      if (!result.ok || !result.uiRaw) {
+        setMsg(`Import rejected: ${result.errors[0] ?? 'invalid file.'} Nothing was changed.`);
+        return;
+      }
+      update(sanitizeUiState(result.uiRaw));
+      if (result.paperSettingsRaw) paper.updateSettings(result.paperSettingsRaw as Partial<PaperSettings>);
+      setMsg(`Import complete. ${result.summary}`);
+    } catch {
+      setMsg('Import failed: that file is not valid JSON exported by QuantPro. Nothing was changed.');
+    }
+  };
+
   const exportBackup = () => {
     const backup = buildFullBackup(ui, paper.state, paper.forward);
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
@@ -160,6 +180,21 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
       <h1 className="largetitle">More</h1>
       {msg && <p className="small" role="status" style={{ marginTop: 0 }}>{msg}</p>}
 
+      <p className="setsect">Account</p>
+      <div className="setgroup">
+        <div className="setrow" style={{ gap: 12 }}>
+          <span className="avatar" aria-hidden="true">{(ui.displayName.trim()[0] || 'Q').toUpperCase()}</span>
+          <span className="grow">
+            <b>{ui.displayName.trim() || 'QuantPro user'}</b>
+            <span className="muted small" style={{ display: 'block' }}>Paper + live trading terminal</span>
+          </span>
+        </div>
+        <div className="setrow">
+          <span>Display name</span>
+          <input className="search" style={{ margin: 0, width: 180, flex: 'none' }} value={ui.displayName} placeholder="QuantPro user" aria-label="Display name" onChange={e => update({ displayName: e.target.value.slice(0, 24) })} />
+        </div>
+      </div>
+
       <p className="setsect">Appearance</p>
       <div className="setgroup">
         <div className="setrow">
@@ -193,6 +228,10 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
         <button type="button" className="setrow setrowbtn" onClick={exportBackup}>
           <span>Export backup</span><span className="sv">JSON ›</span>
         </button>
+        <button type="button" className="setrow setrowbtn" onClick={() => importFileRef.current?.click()} aria-label="Import backup">
+          <span>Import backup</span><span className="sv">JSON ›</span>
+        </button>
+        <input ref={importFileRef} type="file" accept="application/json,.json" style={{ display: 'none' }} aria-label="Import backup file" onChange={e => { void doImportFile(e.target.files?.[0]); e.target.value = ''; }} />
         <button type="button" className="setrow setrowbtn" onClick={doReset} aria-label="Reset app data">
           <span style={{ color: 'var(--red)' }}>{armReset ? 'Tap again to confirm reset' : 'Reset app data'}</span><span className="sv">›</span>
         </button>
