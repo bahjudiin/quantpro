@@ -12,6 +12,7 @@ import { useSignals } from '../signals/store';
 import { liveSpec } from '../backtest/runner';
 import { getBias } from '../market/bias';
 import { getArchetypeHistory } from '../backtest/lab';
+import { ensurePersistentStorage } from '../pwa';
 import type { SymbolSpec } from '../backtest/types';
 import {
   accrueFunding, addPending, appendAudit, applyDrawdownHalt, applyEntry, applyPreset as engineApplyPreset,
@@ -152,7 +153,12 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
   const scanRef = useRef(signals.scanNow); scanRef.current = signals.scanNow;
   const patchRef = useRef(signals.patchLive); patchRef.current = signals.patchLive;
 
-  useEffect(() => { try { localStorage.setItem(LS_PAPER, JSON.stringify(state)); } catch { /* full/unavailable */ } }, [state]);
+  useEffect(() => {
+    try { localStorage.setItem(LS_PAPER, JSON.stringify(state)); } catch { /* full/unavailable */ }
+    // Once a paper account exists, ask the browser to protect this origin's
+    // storage from eviction so trades survive restarts and app updates.
+    if (state.account) void ensurePersistentStorage();
+  }, [state]);
   useEffect(() => { try { localStorage.setItem(LS_FORWARD, JSON.stringify(forward)); } catch { /* full/unavailable */ } }, [forward]);
 
   const resolvePrice = useCallback((priceKey: string, nativeSymbol?: string): { px: number | null; source: string; fresh: boolean } => {

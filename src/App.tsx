@@ -88,7 +88,7 @@ function NotificationHub() {
 
 function ToastItem({ alert, dismiss }: { alert: { id: string; title: string; body: string }; dismiss: (id: string) => void }) {
   useEffect(() => {
-    const t = setTimeout(() => dismiss(alert.id), 9000);
+    const t = setTimeout(() => dismiss(alert.id), 3000); // auto-dismiss fast — alerts also live in the Signals tab
     return () => clearTimeout(t);
   }, [alert.id, dismiss]);
   return (
@@ -103,7 +103,7 @@ function Toasts({ alerts, dismiss }: { alerts: { id: string; title: string; body
   if (!alerts.length) return null;
   return (
     <div className="toasts" aria-live="polite" aria-label="Alerts">
-      {alerts.slice(0, 3).map(a => <ToastItem key={a.id} alert={a} dismiss={dismiss} />)}
+      {alerts.slice(0, 2).map(a => <ToastItem key={a.id} alert={a} dismiss={dismiss} />)}
     </div>
   );
 }

@@ -2,11 +2,12 @@
 // that do something real: appearance, alert preferences, backup export and
 // a confirmed data reset. Defaults for removed surfaces (scoring weights,
 // universe filters, signal gates) remain in the UI store and keep applying.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { AppData as AppDataT } from '../data';
 import { useUi, type ThemePref } from '../ui';
 import { usePaper } from '../paper/store';
 import { buildFullBackup, APP_VERSION } from './backup';
+import { ensurePersistentStorage, isStoragePersisted, promptInstall, storageUsageText, useInstallState } from '../pwa';
 
 type Data = AppDataT;
 type Tab = 'market' | 'signals' | 'portfolio' | 'more';
@@ -25,6 +26,16 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
   const paper = usePaper();
   const [armReset, setArmReset] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const installState = useInstallState();
+  const [persisted, setPersisted] = useState<boolean | null>(null);
+  const [usage, setUsage] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    void isStoragePersisted().then((v) => { if (live) setPersisted(v); });
+    void storageUsageText().then((v) => { if (live) setUsage(v); });
+    return () => { live = false; };
+  }, []);
 
   const setNotif = (patch: Partial<typeof ui.notif>) => update({ notif: { ...ui.notif, ...patch } });
 
@@ -37,6 +48,32 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
         }
       } catch { /* permission API unavailable — in-app alerts still work */ }
     }
+  };
+
+  const doInstall = async () => {
+    if (installState === 'installed') {
+      setMsg('QuantPro is already installed on this device — open it from your home screen/app drawer.');
+      return;
+    }
+    if (installState === 'promptable') {
+      const r = await promptInstall();
+      setMsg(r === 'accepted'
+        ? 'Installing QuantPro…'
+        : r === 'dismissed'
+          ? 'Install dismissed — you can install anytime from this row.'
+          : 'Install prompt unavailable in this browser — use the manual steps below.');
+      return;
+    }
+    setMsg('Manual install: Android/Chrome — tap the ⋮ menu → "Install app" (or "Add to Home screen"). iPhone/Safari — tap Share ↑ → "Add to Home Screen".');
+  };
+
+  const doProtectStorage = async () => {
+    const ok = await ensurePersistentStorage();
+    setPersisted(ok);
+    setUsage(await storageUsageText());
+    setMsg(ok
+      ? 'Storage protected: your paper account, open positions and settings survive app updates and browser restarts on this device. Always open QuantPro from this same site address.'
+      : 'Your browser kept storage as best-effort (data is still saved on this device). Export a backup below before major updates or switching browsers, to be safe.');
   };
 
   const exportBackup = () => {
@@ -99,6 +136,12 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
         <button type="button" className="setrow setrowbtn" onClick={() => window.dispatchEvent(new CustomEvent('qp:backtest'))}>
           <span>Backtesting lab</span><span className="sv">Replay + forward test ›</span>
         </button>
+        <button type="button" className="setrow setrowbtn" onClick={doInstall} aria-label="Install app">
+          <span>Install app</span><span className="sv">{installState === 'installed' ? 'Installed ✓' : installState === 'promptable' ? 'Tap to install ›' : 'Browser menu ›'}</span>
+        </button>
+        <button type="button" className="setrow setrowbtn" onClick={doProtectStorage} aria-label="Protect paper data storage">
+          <span>Paper data protection</span><span className="sv">{persisted === null ? '…' : persisted ? 'Protected ✓' : 'Best-effort ›'}</span>
+        </button>
         <button type="button" className="setrow setrowbtn" onClick={exportBackup}>
           <span>Export backup</span><span className="sv">JSON ›</span>
         </button>
@@ -106,7 +149,7 @@ export function MoreScreen({ goTab: _goTab }: { data: Data; goTab?: (t: Tab) => 
           <span style={{ color: 'var(--red)' }}>{armReset ? 'Tap again to confirm reset' : 'Reset app data'}</span><span className="sv">›</span>
         </button>
       </div>
-      <p className="setfoot">Reset clears everything QuantPro saved in this browser (preferences, paper account, forward records, cached prices) and reloads. Export a backup first if you want to keep it.</p>
+      <p className="setfoot">App updates on this site keep your paper account and settings — they're stored in this browser, and "Paper data protection" above stops the browser deleting them. {usage ? usage + '. ' : ''}Reset clears everything (preferences, paper account, forward records, cached prices) and reloads. Export a backup first if you want to keep it.</p>
 
       <p className="setsect">About</p>
       <div className="setgroup">
