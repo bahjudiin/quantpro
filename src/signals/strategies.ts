@@ -943,10 +943,256 @@ export function stochExtremeShort(bars: Bar[], ind: IndicatorBundle, t: number):
   return mkMarketSetup('stoch-extreme-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
 }
 
-// ALL archetypes are enabled (trader request 2026-12-23: maximum strategy/signal
-// coverage). The proven-gate still ranks strategies on the Strategies tab and
-// honest sample history badges show every strategy's record — nothing is hidden.
-export const DISABLED_ARCHETYPES = new Set<string>([]);
+/* ---------------- RESEARCH CANDIDATES 2026-12-24 (registry v1.0, docs/STRATEGY-REGISTRY.md) ----------------
+   Documented-rule hypotheses implemented for off-line evaluation. All start in
+   DISABLED_ARCHETYPES (research-retained) and are promoted only if they pass the
+   predefined gates in docs/CANDIDATE-RESEARCH-2026-12-24.md. Closed bars only. */
+
+// Donchian breakout + retest-hold (VARIANT of the Donchian family: the trigger is
+// the confirmed retest of the broken channel edge, not the breakout bar itself).
+// Rule basis: Turtle Donchian breakout (System 1/2) + standard retest confirmation.
+export function donchianRetestLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t);
+  if (!ctx || t < 30) return null;
+  const adx = at(ind.adx14, t); const e200 = at(ind.ema200, t);
+  if (adx === null || e200 === null || adx < 22) return null;
+  if (!(ctx.close > e200 && ctx.ema20 > ctx.ema50)) return null;
+  let level: number | null = null; let bIdx = -1;
+  for (let b = t - 1; b >= Math.max(20, t - 12); b--) {
+    const ph = at(ind.priorHigh20, b); const aB = at(ind.atr14, b); const vM = at(ind.volMed20, b);
+    if (ph === null || aB === null || vM === null || vM <= 0) continue;
+    if (bars[b][4] > ph + 0.1 * aB && bars[b][5] >= 1.3 * vM) { level = ph; bIdx = b; break; }
+  }
+  if (level === null || bIdx < 0) return null;
+  let touched = false; let held = true; let postLow = Infinity;
+  for (let j = bIdx; j <= t; j++) {
+    postLow = Math.min(postLow, bars[j][3]);
+    if (bars[j][3] <= level + 0.3 * ctx.atr) touched = true;
+    if (j > bIdx && bars[j][4] < level - 0.6 * ctx.atr) held = false;
+  }
+  if (!touched || !held) return null;
+  if (!(ctx.close > level && ctx.close >= ctx.open && ctx.close > bars[t - 1][4])) return null;
+  const entryRef = level;
+  const zone: [number, number] = [level - 0.25 * ctx.atr, level + 0.25 * ctx.atr];
+  const sl = Math.max(postLow - 0.25 * ctx.atr, level - 1.5 * ctx.atr);
+  const tp1 = Math.max(level + 2.5 * ctx.atr, entryRef + 1.5 * Math.abs(entryRef - sl));
+  const setup: RawSetup = {
+    archetype: 'donchian-retest-long', direction: 'LONG', anchorTimeSec: bars[t][0],
+    entryRef, entryZone: zone, invalidation: sl, tp1,
+    tp2: tp1 + (tp1 - entryRef) * 0.618, geometryValid: true,
+  };
+  if (!(sl < zone[0])) { setup.geometryValid = false; setup.geometryReason = 'SL not below retest level'; }
+  else if (!(tp1 > entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 not above entry'; }
+  return setup;
+}
+
+export function donchianRetestShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t);
+  if (!ctx || t < 30) return null;
+  const adx = at(ind.adx14, t); const e200 = at(ind.ema200, t);
+  if (adx === null || e200 === null || adx < 22) return null;
+  if (!(ctx.close < e200 && ctx.ema20 < ctx.ema50)) return null;
+  let level: number | null = null; let bIdx = -1;
+  for (let b = t - 1; b >= Math.max(20, t - 12); b--) {
+    const pl = at(ind.priorLow20, b); const aB = at(ind.atr14, b); const vM = at(ind.volMed20, b);
+    if (pl === null || aB === null || vM === null || vM <= 0) continue;
+    if (bars[b][4] < pl - 0.1 * aB && bars[b][5] >= 1.3 * vM) { level = pl; bIdx = b; break; }
+  }
+  if (level === null || bIdx < 0) return null;
+  let touched = false; let held = true; let postHigh = -Infinity;
+  for (let j = bIdx; j <= t; j++) {
+    postHigh = Math.max(postHigh, bars[j][2]);
+    if (bars[j][2] >= level - 0.3 * ctx.atr) touched = true;
+    if (j > bIdx && bars[j][4] > level + 0.6 * ctx.atr) held = false;
+  }
+  if (!touched || !held) return null;
+  if (!(ctx.close < level && ctx.close <= ctx.open && ctx.close < bars[t - 1][4])) return null;
+  const entryRef = level;
+  const zone: [number, number] = [level - 0.25 * ctx.atr, level + 0.25 * ctx.atr];
+  const sl = Math.min(postHigh + 0.25 * ctx.atr, level + 1.5 * ctx.atr);
+  const tp1 = Math.min(level - 2.5 * ctx.atr, entryRef - 1.5 * Math.abs(entryRef - sl));
+  const setup: RawSetup = {
+    archetype: 'donchian-retest-short', direction: 'SHORT', anchorTimeSec: bars[t][0],
+    entryRef, entryZone: zone, invalidation: sl, tp1,
+    tp2: tp1 - (entryRef - tp1) * 0.618, geometryValid: true,
+  };
+  if (!(sl > zone[1])) { setup.geometryValid = false; setup.geometryReason = 'SL not above retest level'; }
+  else if (!(tp1 < entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 not below entry'; }
+  return setup;
+}
+
+// Keltner squeeze release (VARIANT of the squeeze family: squeeze state is the
+// TTM definition — Bollinger(20,2) fully inside Keltner(EMA20 +-1.5*ATR14) — and
+// the trigger is the first release bar. Direction: close vs BB mid + MACD sign,
+// standing in for Carter's linear-regression momentum histogram (documented
+// adaptation; see registry). John Carter, "Mastering the Trade" (2005).
+function kcSqueezeOn(ind: IndicatorBundle, j: number): boolean | null {
+  if (!ind.kcUp || !ind.kcLow) return null;
+  const bu = at(ind.bbUp, j), bl = at(ind.bbLow, j), ku = at(ind.kcUp, j), kl = at(ind.kcLow, j);
+  if (bu === null || bl === null || ku === null || kl === null) return null;
+  return bu < ku && bl > kl;
+}
+
+export function squeezeKcLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || t < 5) return null;
+  const on1 = kcSqueezeOn(ind, t - 1), on2 = kcSqueezeOn(ind, t - 2), onT = kcSqueezeOn(ind, t);
+  const bu = at(ind.bbUp, t), ku = ind.kcUp ? at(ind.kcUp, t) : null;
+  const mid = at(ind.bbMid, t), macd = at(ind.macdHist, t);
+  if (on1 === null || on2 === null || onT === null || bu === null || ku === null || mid === null || macd === null) return null;
+  if (!(on1 && on2 && !onT)) return null; // compressed >=2 bars, first release bar now
+  if (!(bu >= ku && ctx.close >= mid && macd > 0)) return null;
+  return mkMarketSetup('squeeze-kc-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+
+export function squeezeKcShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || t < 5) return null;
+  const on1 = kcSqueezeOn(ind, t - 1), on2 = kcSqueezeOn(ind, t - 2), onT = kcSqueezeOn(ind, t);
+  const bl = at(ind.bbLow, t), kl = ind.kcLow ? at(ind.kcLow, t) : null;
+  const mid = at(ind.bbMid, t), macd = at(ind.macdHist, t);
+  if (on1 === null || on2 === null || onT === null || bl === null || kl === null || mid === null || macd === null) return null;
+  if (!(on1 && on2 && !onT)) return null;
+  if (!(bl <= kl && ctx.close <= mid && macd < 0)) return null;
+  return mkMarketSetup('squeeze-kc-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+// Range fade / Bollinger mean reversion (NEW family). Regime first: ADX<20 and a
+// flat EMA50 (no trend). Setup: prior bar stretched beyond the band. Trigger:
+// close back inside the band with an RSI turn. Target: the basis (BB mid), then
+// the opposite band. Documented form: CrossTrade "Bollinger Mean Reversion"
+// (2026) + Bollinger %B reversion; adaptation noted in the registry.
+export function rangeFadeLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || t < 12) return null;
+  const adx = at(ind.adx14, t); const e50b = at(ind.ema50, t - 10);
+  const lo1 = at(ind.bbLow, t - 1), loT = at(ind.bbLow, t), mid = at(ind.bbMid, t), up = at(ind.bbUp, t);
+  const rsi = at(ind.rsi14, t), rsiP = at(ind.rsi14, t - 1);
+  if (adx === null || e50b === null || lo1 === null || loT === null || mid === null || up === null || rsi === null || rsiP === null) return null;
+  if (!(adx < 20 && Math.abs(ctx.ema50 - e50b) <= 0.75 * ctx.atr)) return null; // range regime only
+  if (!(bars[t - 1][4] <= lo1)) return null; // stretched beyond lower band last bar
+  if (!(ctx.close > loT && ctx.close >= ctx.open && ctx.close < mid)) return null; // back inside, room to mean
+  if (!(rsi > rsiP && rsi <= 55)) return null; // momentum turning up, not extended
+  const entryRef = loT;
+  const zone: [number, number] = [entryRef - 0.3 * ctx.atr, entryRef + 0.3 * ctx.atr];
+  let extreme = Infinity;
+  for (let j = Math.max(0, t - 5); j <= t; j++) extreme = Math.min(extreme, bars[j][3]);
+  const sl = extreme - 0.25 * ctx.atr;
+  const tp1 = mid; const tp2 = up;
+  const setup: RawSetup = {
+    archetype: 'range-fade-long', direction: 'LONG', anchorTimeSec: bars[t][0],
+    entryRef, entryZone: zone, invalidation: sl, tp1, tp2, geometryValid: true,
+  };
+  if (!(sl < zone[0])) { setup.geometryValid = false; setup.geometryReason = 'SL not below fade zone'; }
+  else if (!(tp1 > entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 (basis) not above entry'; }
+  return setup;
+}
+
+export function rangeFadeShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || t < 12) return null;
+  const adx = at(ind.adx14, t); const e50b = at(ind.ema50, t - 10);
+  const up1 = at(ind.bbUp, t - 1), upT = at(ind.bbUp, t), mid = at(ind.bbMid, t), lo = at(ind.bbLow, t);
+  const rsi = at(ind.rsi14, t), rsiP = at(ind.rsi14, t - 1);
+  if (adx === null || e50b === null || up1 === null || upT === null || mid === null || lo === null || rsi === null || rsiP === null) return null;
+  if (!(adx < 20 && Math.abs(ctx.ema50 - e50b) <= 0.75 * ctx.atr)) return null;
+  if (!(bars[t - 1][4] >= up1)) return null;
+  if (!(ctx.close < upT && ctx.close <= ctx.open && ctx.close > mid)) return null;
+  if (!(rsi < rsiP && rsi >= 45)) return null;
+  const entryRef = upT;
+  const zone: [number, number] = [entryRef - 0.3 * ctx.atr, entryRef + 0.3 * ctx.atr];
+  let extreme = -Infinity;
+  for (let j = Math.max(0, t - 5); j <= t; j++) extreme = Math.max(extreme, bars[j][2]);
+  const sl = extreme + 0.25 * ctx.atr;
+  const tp1 = mid; const tp2 = lo;
+  const setup: RawSetup = {
+    archetype: 'range-fade-short', direction: 'SHORT', anchorTimeSec: bars[t][0],
+    entryRef, entryZone: zone, invalidation: sl, tp1, tp2, geometryValid: true,
+  };
+  if (!(sl > zone[1])) { setup.geometryValid = false; setup.geometryReason = 'SL not above fade zone'; }
+  else if (!(tp1 < entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 (basis) not below entry'; }
+  return setup;
+}
+
+// UTC opening-range breakout for 24/7 markets (NEW family). The "open" anchor is
+// 00:00 UTC by construction (crypto has no exchange open): OR = high/low of the
+// first 4 completed bars of the UTC day on <=1H bars; first close beyond the OR
+// edge before 16:00 UTC triggers; stop at the OR midpoint (documented Method 2);
+// targets at 1x and 2x the OR height. Volume >= 1.2x the 20-bar median.
+function utcOpeningRange(bars: Bar[], t: number): { hi: number; lo: number; n: number } | null {
+  const dayStart = Math.floor(bars[t][0] / 86400) * 86400;
+  if (bars[t][0] < dayStart + 4 * 3600 || bars[t][0] >= dayStart + 16 * 3600) return null;
+  let hi = -Infinity, lo = Infinity, n = 0;
+  for (let j = t - 1; j >= 0 && bars[j][0] >= dayStart; j--) {
+    if (bars[j][0] < dayStart + 4 * 3600) { hi = Math.max(hi, bars[j][2]); lo = Math.min(lo, bars[j][3]); n++; }
+  }
+  if (n < 3 || !Number.isFinite(hi) || !Number.isFinite(lo) || hi <= lo) return null;
+  return { hi, lo, n };
+}
+
+export function utcOrbLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || t < 30) return null;
+  const dt = bars[t][0] - bars[t - 1][0];
+  if (dt > 3600 || dt < 60) return null; // hourly or finer only; 4H/1D are inert by design
+  const or = utcOpeningRange(bars, t); if (!or) return null;
+  const height = or.hi - or.lo;
+  if (!(height >= 0.5 * ctx.atr && height <= 3 * ctx.atr)) return null; // OR-ratio qualification (adapted)
+  const dayStart = Math.floor(bars[t][0] / 86400) * 86400;
+  for (let j = t - 1; j >= 0 && bars[j][0] >= dayStart + 4 * 3600; j--) {
+    if (bars[j][4] > or.hi) return null; // first break only — no re-arm after an earlier break
+  }
+  if (!(ctx.close > or.hi && ctx.close >= ctx.open)) return null;
+  const vM = at(ind.volMed20, t);
+  if (vM !== null && vM > 0 && bars[t][5] < 1.2 * vM) return null;
+  const mid = (or.hi + or.lo) / 2;
+  const entryRef = or.hi;
+  const zone: [number, number] = [or.hi - 0.25 * ctx.atr, or.hi + 0.25 * ctx.atr];
+  const sl = mid - 0.25 * ctx.atr;
+  const tp1 = or.hi + height; const tp2 = or.hi + 2 * height;
+  const setup: RawSetup = {
+    archetype: 'utc-orb-long', direction: 'LONG', anchorTimeSec: bars[t][0],
+    entryRef, entryZone: zone, invalidation: sl, tp1, tp2, geometryValid: true,
+  };
+  if (!(sl < zone[0])) { setup.geometryValid = false; setup.geometryReason = 'SL (OR midpoint) not below entry zone'; }
+  else if (!(tp1 > entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 not above entry'; }
+  return setup;
+}
+
+export function utcOrbShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || t < 30) return null;
+  const dt = bars[t][0] - bars[t - 1][0];
+  if (dt > 3600 || dt < 60) return null;
+  const or = utcOpeningRange(bars, t); if (!or) return null;
+  const height = or.hi - or.lo;
+  if (!(height >= 0.5 * ctx.atr && height <= 3 * ctx.atr)) return null;
+  const dayStart = Math.floor(bars[t][0] / 86400) * 86400;
+  for (let j = t - 1; j >= 0 && bars[j][0] >= dayStart + 4 * 3600; j--) {
+    if (bars[j][4] < or.lo) return null;
+  }
+  if (!(ctx.close < or.lo && ctx.close <= ctx.open)) return null;
+  const vM = at(ind.volMed20, t);
+  if (vM !== null && vM > 0 && bars[t][5] < 1.2 * vM) return null;
+  const mid = (or.hi + or.lo) / 2;
+  const entryRef = or.lo;
+  const zone: [number, number] = [or.lo - 0.25 * ctx.atr, or.lo + 0.25 * ctx.atr];
+  const sl = mid + 0.25 * ctx.atr;
+  const tp1 = or.lo - height; const tp2 = or.lo - 2 * height;
+  const setup: RawSetup = {
+    archetype: 'utc-orb-short', direction: 'SHORT', anchorTimeSec: bars[t][0],
+    entryRef, entryZone: zone, invalidation: sl, tp1, tp2, geometryValid: true,
+  };
+  if (!(sl > zone[1])) { setup.geometryValid = false; setup.geometryReason = 'SL (OR midpoint) not above entry zone'; }
+  else if (!(tp1 < entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 not below entry'; }
+  return setup;
+}
+
+// The original 40 archetypes are all enabled (trader request 2026-12-23: maximum
+// strategy/signal coverage). The 8 research candidates added 2026-12-24 start
+// RETAINED (disabled) under strategy registry v1.0: they are evaluated off-line
+// (research/candidates.mts) and enter the live registry only if they pass the
+// predefined promotion gates in docs/CANDIDATE-RESEARCH-2026-12-24.md.
+export const DISABLED_ARCHETYPES = new Set<string>([
+  'donchian-retest-long', 'donchian-retest-short',
+  'squeeze-kc-long', 'squeeze-kc-short',
+  'range-fade-long', 'range-fade-short',
+  'utc-orb-long', 'utc-orb-short',
+]);
 
 export const ARCHETYPES = [
   { id: 'pullback-long', direction: 'LONG' as Direction, label: 'Pullback continuation (long)' },
@@ -989,6 +1235,14 @@ export const ARCHETYPES = [
   { id: 'struct-break-short', direction: 'SHORT' as Direction, label: 'Structure break — lower lows, falling ceiling (short)' },
   { id: 'stoch-extreme-long', direction: 'LONG' as Direction, label: 'Stochastic deep turn (long)' },
   { id: 'stoch-extreme-short', direction: 'SHORT' as Direction, label: 'Stochastic deep turn (short)' },
+  { id: 'donchian-retest-long', direction: 'LONG' as Direction, label: 'Donchian breakout-retest (long)' },
+  { id: 'donchian-retest-short', direction: 'SHORT' as Direction, label: 'Donchian breakdown-retest (short)' },
+  { id: 'squeeze-kc-long', direction: 'LONG' as Direction, label: 'Keltner squeeze release (long)' },
+  { id: 'squeeze-kc-short', direction: 'SHORT' as Direction, label: 'Keltner squeeze release (short)' },
+  { id: 'range-fade-long', direction: 'LONG' as Direction, label: 'Range fade — band stretch long' },
+  { id: 'range-fade-short', direction: 'SHORT' as Direction, label: 'Range fade — band stretch short' },
+  { id: 'utc-orb-long', direction: 'LONG' as Direction, label: 'UTC opening-range breakout (long)' },
+  { id: 'utc-orb-short', direction: 'SHORT' as Direction, label: 'UTC opening-range breakout (short)' },
 ] as const;
 
 export type ArchetypeId = (typeof ARCHETYPES)[number]['id'];
@@ -1034,6 +1288,14 @@ export const TRIGGER_FNS: Record<ArchetypeId, (bars: Bar[], ind: IndicatorBundle
   'struct-break-short': structBreakShort,
   'stoch-extreme-long': stochExtremeLong,
   'stoch-extreme-short': stochExtremeShort,
+  'donchian-retest-long': donchianRetestLong,
+  'donchian-retest-short': donchianRetestShort,
+  'squeeze-kc-long': squeezeKcLong,
+  'squeeze-kc-short': squeezeKcShort,
+  'range-fade-long': rangeFadeLong,
+  'range-fade-short': rangeFadeShort,
+  'utc-orb-long': utcOrbLong,
+  'utc-orb-short': utcOrbShort,
 };
 
 /* ---------------- family evidence (one capped vote per family) ---------------- */

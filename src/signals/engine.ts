@@ -80,6 +80,15 @@ function contextOkFor(id: ArchetypeId, bars: Bar[], ind: IndicatorBundle, t: num
     case 'rsi-reversal-short': return Math.abs(ctx.close - ctx.ema50) <= 3 * ctx.atr;
     case 'squeeze-long': { const m = at(ind.atrMed20, t); return m !== null && ctx.atr <= 0.9 * m; }
     case 'squeeze-short': { const m = at(ind.atrMed20, t); return m !== null && ctx.atr <= 0.9 * m; }
+    case 'donchian-retest-long': return ctx.ema20 > ctx.ema50;
+    case 'donchian-retest-short': return ctx.ema20 < ctx.ema50;
+    case 'squeeze-kc-long': return ctx.close > ctx.ema50;
+    case 'squeeze-kc-short': return ctx.close < ctx.ema50;
+    case 'range-fade-long': case 'range-fade-short': {
+      const a = at(ind.adx14, t); const b = at(ind.ema50, t - 10);
+      return a !== null && b !== null && a < 20 && Math.abs(ctx.ema50 - b) <= 0.75 * ctx.atr;
+    }
+    case 'utc-orb-long': case 'utc-orb-short': return ctx.atr > 0; // session pattern: no trend-context gate
   }
 }
 

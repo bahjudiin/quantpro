@@ -87,6 +87,8 @@ export interface IndicatorBundle {
   priorHigh20: (number | null)[]; // max high of bars[t-20..t-1]
   priorLow20: (number | null)[];
   atrMed20: (number | null)[];
+  kcUp?: (number | null)[]; // Keltner upper: EMA20 + 1.5*ATR14 (TTM squeeze)
+  kcLow?: (number | null)[]; // Keltner lower: EMA20 - 1.5*ATR14
 }
 
 function rollingMedian(values: number[], period: number): (number | null)[] {
@@ -167,6 +169,8 @@ export function computeIndicators(bars: Bar[]): IndicatorBundle {
   }
   const rsi14 = rsiSeries(closes, 14);
   const atr14 = atrSeries(bars, 14);
+  const kcUp: (number | null)[] = ema20.map((e, i) => (e !== null && atr14[i] !== null ? e + 1.5 * (atr14[i] as number) : null));
+  const kcLow: (number | null)[] = ema20.map((e, i) => (e !== null && atr14[i] !== null ? e - 1.5 * (atr14[i] as number) : null));
   const e12 = ema(closes, 12), e26 = ema(closes, 26);
   const macd = closes.map((_, i) => (e12[i] !== null && e26[i] !== null ? (e12[i] as number) - (e26[i] as number) : null));
   const macdClean = macd.map(v => v ?? 0);
@@ -192,7 +196,7 @@ export function computeIndicators(bars: Bar[]): IndicatorBundle {
   }
   const atrVals = atr14.map(v => v ?? NaN);
   const atrMed20raw = rollingMedian(atrVals, 20);
-  return { ema9, ema20, ema50, ema200, adx14, stochK, stochD, bbMid, bbUp, bbLow, bbPctB, bbWidth, roc12, rsi14, atr14, macdHist, volMed20, turnoverMed20, signedVol20, priorHigh20, priorLow20, atrMed20: atrMed20raw };
+  return { ema9, ema20, ema50, ema200, adx14, stochK, stochD, bbMid, bbUp, bbLow, bbPctB, bbWidth, roc12, rsi14, atr14, macdHist, volMed20, turnoverMed20, signedVol20, priorHigh20, priorLow20, atrMed20: atrMed20raw, kcUp, kcLow };
 }
 
 export const at = (arr: (number | null)[], i: number): number | null => (i >= 0 && i < arr.length ? arr[i] : null);

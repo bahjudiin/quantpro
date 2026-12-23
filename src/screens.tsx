@@ -588,7 +588,7 @@ function SignalEngineView({ openChart, sampleNowSec, sampleBars }: { openChart: 
           <option value="ALL">All TFs</option><option value="1H">1H</option><option value="4H">4H</option><option value="1D">1D</option></select></label>
         <label className="sg-f"><span>Family</span><select className="sel" aria-label="Strategy family" value={sg.filters.family} onChange={e => patchFilters({ family: e.target.value })}>
           <option value="ALL">All families</option>
-          {STRATEGY_FAMILIES.map(f => <option key={f} value={f}>{({ trend: 'Trend', momentum: 'Momentum', structure: 'Structure', volumeFlow: 'Volume flow', volatility: 'Volatility' } as Record<string, string>)[f] ?? f}</option>)}
+          {STRATEGY_FAMILIES.map(f => <option key={f} value={f}>{({ trend: 'Trend', momentum: 'Momentum', structure: 'Structure', volumeFlow: 'Volume flow', volatility: 'Volatility', meanReversion: 'Mean reversion', session: 'Session' } as Record<string, string>)[f] ?? f}</option>)}
         </select></label>
         <label className="sg-f"><span>Min R:R</span><select className="sel" aria-label="Minimum R:R" value={String(sg.filters.minRr)} onChange={e => patchFilters({ minRr: Number(e.target.value) })}>
           <option value="0">Any R:R</option><option value="1.5">≥ 1.5</option><option value="2">≥ 2.0</option><option value="2.5">≥ 2.5</option><option value="3">≥ 3.0</option></select></label>

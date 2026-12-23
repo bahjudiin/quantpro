@@ -106,7 +106,7 @@ export function StrategiesScreen() {
       <div className="bncard" role="note">
         <p className="small" style={{ margin: 0 }}>
           <b>{enabled.length} enabled</b> ({autoList.length} auto-admitted by the proven gate) ·{' '}
-          <b>{disabled.length} disabled</b> — every strategy is active. “Proven” below only ranks
+          <b>{disabled.length} disabled</b> — registry v1.0 research candidates, retained until they pass the promotion gates (see docs/STRATEGY-REGISTRY.md). “Proven” below only ranks
           sample history; many strategies have negative sample expectancy (see each card's Hist
           badge) and can lose. No untouched holdout exists in the bundled sample — forward
           evidence accrues from paper sessions. Scores are heuristic ranks, not win probabilities.

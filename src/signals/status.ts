@@ -160,7 +160,7 @@ export function classifySignal(rec: SignalRecord, quote: SignalQuote, nowSec: nu
 
 /* ---------------- strategy families (filter) ---------------- */
 
-export const STRATEGY_FAMILIES = ['trend', 'momentum', 'structure', 'volumeFlow', 'volatility'] as const;
+export const STRATEGY_FAMILIES = ['trend', 'momentum', 'structure', 'volumeFlow', 'volatility', 'meanReversion', 'session'] as const;
 export type StrategyFamily = (typeof STRATEGY_FAMILIES)[number];
 
 const FAMILY_BY_PREFIX: [string, StrategyFamily][] = [
@@ -169,6 +169,7 @@ const FAMILY_BY_PREFIX: [string, StrategyFamily][] = [
   ['ignition', 'structure'], ['struct-break', 'structure'], ['engulf', 'structure'], ['vwap-reclaim', 'structure'],
   ['vol-impulse', 'volumeFlow'],
   ['bb-walk', 'volatility'], ['squeeze', 'volatility'],
+  ['range-fade', 'meanReversion'], ['utc-orb', 'session'],
 ];
 
 export function familyOf(archetype: string): StrategyFamily {

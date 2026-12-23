@@ -316,7 +316,7 @@ console.log('== scenario L: replay causality ==');
 console.log('== scenario M: real data replay (29 symbols, 1H) ==');
 {
   const root = resolve(process.cwd());
-  const market = JSON.parse(readFileSync(resolve(root, 'quantpro/public/data/market.json'), 'utf8'));
+  const market = JSON.parse(readFileSync('/home/user/quantpro/public/data/market.json', 'utf8'));
   const res = await runReplay({ barsBySymbol: market.symbols, cfg: CFG, tf: '1H', sourceLabel: 'bundled sample' });
   console.log('  summary:', JSON.stringify(res.summary, null, 1).slice(0, 600));
   console.log('  stats:', JSON.stringify(res.stats));
@@ -440,9 +440,9 @@ console.log('== new archetypes ==');
 
   // Registry completeness: 26 archetypes; assessAt covers every ENABLED archetype
   // (proven losers/dormant families are disabled by the sample sweeps and never evaluated).
-  ok(ARCHETYPES.length === 40, 'archetype registry has 40 entries', String(ARCHETYPES.length));
+  ok(ARCHETYPES.length === 48, 'archetype registry v1.0 has 48 entries (40 live + 8 research)', String(ARCHETYPES.length));
   ok(ARCHETYPES.every(a => typeof TRIGGER_FNS[a.id] === 'function'), 'every archetype has a trigger function');
-  ok(DISABLED_ARCHETYPES.size === 0, 'all archetypes enabled (no disabled set)', String(DISABLED_ARCHETYPES.size));
+  ok(DISABLED_ARCHETYPES.size === 8, '8 research candidates retained disabled; original 40 enabled', String(DISABLED_ARCHETYPES.size));
   const allAssess = assessAt(barsL, indL, barsL.length - 1, CFG, '1H');
   const enabledIds = ARCHETYPES.map(a => a.id).filter(id => !DISABLED_ARCHETYPES.has(id));
   ok(allAssess.length === enabledIds.length && enabledIds.every(id => allAssess.some(x => x.archetype === id)),
@@ -514,6 +514,33 @@ console.log('== scenario N: signal status classification ==');
   const sortedScore = sortSignalItems(items as never, 'score');
   ok(((sortedScore[0] as never as { rec: { score: number } }).rec.score ?? 0) >= 72, 'sort score puts highest first');
   ok(familyOf('pullback-long') === 'trend' && familyOf('bb-walk-short') === 'volatility' && familyOf('vol-impulse-long') === 'volumeFlow', 'family mapping');
+}
+
+/* ---------- O: research candidates registry v1.0 + trigger smoke ---------- */
+console.log('== scenario O: research candidates (registry v1.0) ==');
+{
+  const NEW_IDS = ['donchian-retest-long', 'donchian-retest-short', 'squeeze-kc-long', 'squeeze-kc-short', 'range-fade-long', 'range-fade-short', 'utc-orb-long', 'utc-orb-short'];
+  ok(NEW_IDS.every(id => DISABLED_ARCHETYPES.has(id)), 'all 8 research candidates retained (disabled)');
+  ok(ARCHETYPES.filter(a => !DISABLED_ARCHETYPES.has(a.id)).length === 40, '40 original archetypes remain enabled');
+  const marketO = JSON.parse(readFileSync('/home/user/quantpro/public/data/market.json', 'utf8')) as { symbols: Record<string, Bar[]> };
+  const symsO = Object.values(marketO.symbols);
+  const indO = computeIndicators(symsO[0]);
+  ok(indO.kcUp !== undefined && indO.kcLow !== undefined, 'Keltner channels present in indicator bundle');
+  for (const id of NEW_IDS) {
+    const fn = TRIGGER_FNS[id as keyof typeof TRIGGER_FNS];
+    let fired = 0; let bad = 0;
+    for (const barsO of symsO) {
+      const indB = computeIndicators(barsO);
+      for (let t = 0; t < barsO.length; t++) {
+        const s2 = fn(barsO, indB, t);
+        if (!s2) continue;
+        fired++;
+        const okGeo = s2.direction === 'LONG' ? (s2.invalidation < s2.entryRef && s2.tp1 > s2.entryRef) : (s2.invalidation > s2.entryRef && s2.tp1 < s2.entryRef);
+        if (!okGeo || s2.anchorTimeSec > barsO[t][0]) bad++;
+      }
+    }
+    ok(bad === 0, id + ' trigger geometry sane on sample', 'fired=' + fired + ' bad=' + bad);
+  }
 }
 
 console.log(`\nTOTAL: ${pass} passed, ${fail} failed`);
