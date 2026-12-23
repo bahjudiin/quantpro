@@ -73,7 +73,7 @@ export interface TradeRecord {
   netPnl: number;
   riskUsd: number;           // planned price risk: |entry - SL| * qty
   rMultiple: number;         // netPnl / riskUsd
-  outcome: 'TP1' | 'SL' | 'SL_GAP' | 'LIQ' | 'TIME';
+  outcome: 'TP1' | 'TP2' | 'TRAIL' | 'SL' | 'SL_GAP' | 'LIQ' | 'TIME';
   /** SL and TP1 both touched inside the deciding simulated bar (SL-first applied). */
   ambiguous: boolean;
   gapThrough: boolean;
@@ -225,13 +225,13 @@ export const DEFAULT_COSTS: CostModel = {
 
 export const DEFAULT_RISK: RiskConfig = {
   mode: 'risk',
-  riskPerTradePct: 0.5,
+  riskPerTradePct: 5, // aggressive fixed mode (trader request 2026-12-23)
   marginPct: 3,
-  leverage: 5,
+  leverage: 25, // max leverage by default
   maintenanceMarginPct: 0.5,
-  maxConcurrent: 5,
-  maxGrossPct: 100,
-  onePerSymbol: true,
+  maxConcurrent: 999,
+  maxGrossPct: 10000,
+  onePerSymbol: false,
   initialEquity: 10000,
   maxHoldBars: 48,
 };

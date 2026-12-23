@@ -48,24 +48,46 @@ function mkEntry(over: Partial<EntrySpec> = {}): EntrySpec {
 }
 const SPECS: Record<string, SymbolSpec> = { AAAUSDT: { tickSize: 0.01, lotSizeBase: 0, minQtyBase: null, minNotionalUsd: null } };
 
-// ---------- A. PnL reconciliation + fees (long wins to TP1) ----------
+// ---------- A. PnL reconciliation + fees (long TP1-lock runner + DCA scale-in) ----------
 {
   const b = bars([[100, 100.8, 99.9, 100.5, 1], [100, 107, 99.9, 106.5, 1], [106.5, 107, 106, 106.8, 1]]);
   const sim = simulatePortfolio([mkEntry()], { AAAUSDT: b }, cfg(), SPECS);
   t('A1 one trade filled', sim.trades.length === 1, JSON.stringify(sim.trades));
   if (sim.trades.length === 1) {
     const tr = sim.trades[0];
-    // risk 0.5% of 10000 = $50; per-unit risk = 100 - 97 = 3 → qty 16.6667
-    t('A2 risk sizing qty', approx(tr.qty, 50 / 3, 0.001), `qty=${tr.qty}`);
-    t('A3 TP1 outcome', tr.outcome === 'TP1');
-    const expectedGross = (106 - 100) * (50 / 3);
-    t('A4 gross PnL', approx(tr.grossPnl, expectedGross), `${tr.grossPnl} vs ${expectedGross}`);
-    const expectedNet = expectedGross - (50 / 3) * (100 * 0.0005 + 106 * 0.0005);
-    t('A5 net = gross - 2 fees (0 spread)', approx(tr.netPnl, expectedNet, 0.05), `${tr.netPnl} vs ${expectedNet}`);
+    // risk 0.5% of 10000 = $50; per-unit risk = 100 - 97 = 3 → initial qty 50/3.
+    // Exit model: bar1 high 107 crosses TP1(106) → stop locks at +0.25R; DCA adds
+    // +50% @103 (+1R) then +25% @106 (+2R) → qty 50/3*1.75, avg entry 101.714,
+    // riskUsd 3*qty. TP2(112) and the trailing stop (104) are never reached, so
+    // the trade ends as a data-end TIME close at the last close 106.8.
+    const qty0 = 50 / 3;
+    const qtyFull = qty0 * 1.75;
+    const trancheNotional = qty0 * 100 + qty0 * 0.5 * 103 + qty0 * 0.25 * 106;
+    const avgEntry = trancheNotional / qtyFull;
+    t('A2 sizing qty incl. DCA tranches', approx(tr.qty, qtyFull, 0.001), `qty=${tr.qty}`);
+    t('A3 runner ends TIME after TP1 lock', tr.outcome === 'TIME');
+    const expectedGross = (106.8 - avgEntry) * qtyFull;
+    t('A4 gross PnL', approx(tr.grossPnl, expectedGross, 0.05), `${tr.grossPnl} vs ${expectedGross}`);
+    const expectedNet = expectedGross - trancheNotional * 0.0005 - 106.8 * qtyFull * 0.0005;
+    t('A5 net = gross - all entry-tranche + exit fees (0 spread)', approx(tr.netPnl, expectedNet, 0.05), `${tr.netPnl} vs ${expectedNet}`);
     t('A6 reconciliation identity', approx(tr.netPnl, tr.grossPnl - tr.entryFee - tr.exitFee + tr.fundingUsd, 1e-9));
-    t('A7 R multiple', approx(tr.rMultiple, tr.netPnl / 50, 0.001));
+    t('A7 R multiple (on total DCA risk)', approx(tr.rMultiple, tr.netPnl / (3 * qtyFull), 0.001));
     t('A8 funding zero', tr.fundingUsd === 0);
   }
+}
+
+// ---------- A2. TP2 runner + trailing-stop exits + DCA counting ----------
+{
+  // bar0: pre-eligibility; bar1: zone-touch fill @100; bar2: TP1 lock + DCA (best 107 → trail stop 104); bar3: TP2.
+  const b = bars([[100, 100.8, 99.9, 100.5, 1], [100, 100.8, 99.9, 100.5, 1], [100, 107, 106, 106.5, 1], [106.5, 113, 105, 112.5, 1]]);
+  const sim = simulatePortfolio([mkEntry()], { AAAUSDT: b }, cfg(), SPECS);
+  const tr = sim.trades[0];
+  t('A2a TP2 runner exit after TP1 lock', tr?.outcome === 'TP2' && tr.exitPrice === 112, JSON.stringify(tr?.outcome));
+  t('A2b DCA tranches counted', sim.stats.dca >= 1, `dca=${sim.stats.dca}`);
+  const b2 = bars([[100, 100.8, 99.9, 100.5, 1], [100, 100.8, 99.9, 100.5, 1], [100, 107, 106, 106.5, 1], [106.5, 106.8, 103, 104, 1]]);
+  const sim2 = simulatePortfolio([mkEntry()], { AAAUSDT: b2 }, cfg(), SPECS);
+  const tr2 = sim2.trades[0];
+  t('A2c trailing stop exit at trailed stop', tr2?.outcome === 'TRAIL' && approx(tr2.exitPrice, 104, 0.05), JSON.stringify(tr2?.outcome));
 }
 
 // ---------- B. Short math ----------
@@ -76,7 +98,7 @@ const SPECS: Record<string, SymbolSpec> = { AAAUSDT: { tickSize: 0.01, lotSizeBa
   t('B1 short trade exists', sim.trades.length === 1);
   if (sim.trades.length === 1) {
     const tr = sim.trades[0];
-    t('B2 short TP1 exit below entry', tr.outcome === 'TP1' && tr.exitPrice === 94);
+    t('B2 short runner: TP1 lock, data-end TIME exit', tr.outcome === 'TIME' && approx(tr.exitPrice, 94.2, 0.05), JSON.stringify(tr.outcome));
     t('B3 short gross positive', tr.grossPnl > 0, `${tr.grossPnl}`);
     t('B4 short net reconciles', approx(tr.netPnl, tr.grossPnl - tr.entryFee - tr.exitFee + tr.fundingUsd, 1e-9));
   }
@@ -119,9 +141,12 @@ const SPECS: Record<string, SymbolSpec> = { AAAUSDT: { tickSize: 0.01, lotSizeBa
   rows.push([100.4, 106.2, 100.2, 105, 1]); // TP1 at bar 20 (t=20:00)
   const sim = simulatePortfolio([mkEntry()], { AAAUSDT: bars(rows) }, c, SPECS);
   const tr = sim.trades[0];
-  // notional = 100 * 50/3 = 1666.67; 1bp = $0.1667 per boundary; 2 boundaries; long pays → negative
+  // Fill at bar1 open 100.3 (qty 50/3.3, notional ~1519.70). Funding accrues on
+  // the notional held at each boundary; the bar-20 DCA tranche lands after both
+  // boundaries, so final notionalEntry is NOT the funding base. Long pays → negative.
+  const initNotional = (50 / 3.3) * 100.3;
   t('E1 long funding negative', !!tr && tr.fundingUsd < 0, `funding=${tr?.fundingUsd}`);
-  t('E2 funding amount (2 boundaries)', !!tr && approx(tr.fundingUsd, -2 * tr.notionalEntry * 0.0001, 0.02), `funding=${tr?.fundingUsd} notional=${tr?.notionalEntry}`);
+  t('E2 funding amount (2 boundaries on held notional)', !!tr && approx(tr.fundingUsd, -2 * initNotional * 0.0001, 0.02), `funding=${tr?.fundingUsd} notional=${tr?.notionalEntry}`);
   const simS = simulatePortfolio([mkEntry({ direction: 'SHORT', invalidation: 103, tp1: 94 })], { AAAUSDT: bars(rows) }, c, SPECS);
   const trS = simS.trades[0];
   t('E3 short receives funding', !!trS && trS.fundingUsd > 0, `funding=${trS?.fundingUsd}`);
@@ -205,7 +230,9 @@ const SPECS: Record<string, SymbolSpec> = { AAAUSDT: { tickSize: 0.01, lotSizeBa
   t('J1 two simultaneous fills', r1.trades.length === 2, JSON.stringify(r1.trades.map(x => x.symbol)));
   t('J2 deterministic', JSON.stringify(r1.trades) === JSON.stringify(r2.trades));
   t('J3 mtm curve monotone timestamps', r1.mtmCurve.every((p, i, a) => i === 0 || p[0] > a[i - 1][0]));
-  t('J4 mtm final ≈ realized final', approx(r1.mtmCurve[r1.mtmCurve.length - 1][1], 10000 + r1.trades.reduce((s, x) => s + x.netPnl, 0), 0.5));
+  // Positions open at data end are force-closed AFTER the last MTM snapshot;
+  // realized final then also deducts their exit fees (not in the snapshot).
+  t('J4 mtm final ≈ realized final (excl. force-close exit fees)', approx(r1.mtmCurve[r1.mtmCurve.length - 1][1], 10000 + r1.trades.reduce((s, x) => s + x.netPnl, 0), 4));
 }
 
 // ---------- K. Real sample integration ----------

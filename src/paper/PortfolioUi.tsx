@@ -58,9 +58,9 @@ export function PaperPortfolioScreen({ data }: { data: Data }) {
   const { state } = paper;
   const [mode, setMode] = useState<'paper' | 'live'>('paper');
   const [hideBal, setHideBal] = useState(false);
-  const [biasFilter, setBiasFilter] = useState(() => { try { return localStorage.getItem('quantpro.biasFilter') !== '0'; } catch { return true; } });
-  const [histGate, setHistGate] = useState(() => { try { return localStorage.getItem('quantpro.histGate') !== '0'; } catch { return true; } });
-  const [autoMinScore, setAutoMinScore] = useState(() => { try { return Number(localStorage.getItem('quantpro.autoMinScore') || 70); } catch { return 70; } });
+  const [biasFilter, setBiasFilter] = useState(() => { try { return localStorage.getItem('quantpro.biasFilter') === '1'; } catch { return false; } }); // default OFF: trade every qualified signal
+  const [histGate, setHistGate] = useState(() => { try { return localStorage.getItem('quantpro.histGate') === '1'; } catch { return false; } }); // default OFF: all 40 strategies auto-execute
+  const [autoMinScore, setAutoMinScore] = useState(() => { try { const v = Number(localStorage.getItem('quantpro.autoMinScore') || 45); return v === 70 ? 45 : v; } catch { return 45; } }); // default: every qualified signal (threshold 45) auto-executes
   const eyeIcon = (<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden><path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" /><circle cx="12" cy="12" r="3" />{hideBal && <path d="M4 4l16 16" />}</svg>);
   const goTab = (tab: string) => window.dispatchEvent(new CustomEvent('qp:nav', { detail: { tab } }));
   const icoPulse = (<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden><polyline points="22 12 18 12 15 21 9 3 6 12 2 12" /></svg>);
@@ -206,9 +206,9 @@ export function PaperPortfolioScreen({ data }: { data: Data }) {
             </div>
             {createErr && <p className="errtext" role="alert">{createErr}</p>}
             <p className="muted small">
-              Defaults: risk {st.riskPerTradePct}% of equity per trade, leverage cap {st.leverage}×, max {st.maxOpenPositions} open,
-              gross ≤ {st.maxGrossPct}%, daily loss limit {st.dailyLossLimitPct}%, cooldown {st.cooldownMin} min.
-              All configurable in Risk &amp; execution settings after creation. Risk % is fixed — it never increases after losses.
+              Fixed aggressive mode: 5% of equity risked per trade at 25× max leverage, no position/gross/daily-loss caps.
+              Every qualified signal can auto-execute. Exits: TP1 locks the stop (+0.25R), runner to TP2 under a trailing
+              stop (breakeven at +1R), plus DCA scale-in (+50% at +1R, +25% at +2R). There are no risk settings to configure.
             </p>
           </div>
           {state.resets.length > 0 && (
@@ -298,7 +298,7 @@ export function PaperPortfolioScreen({ data }: { data: Data }) {
                 <span className="muted small" style={{ display: 'block' }}>auto-execution needs score ≥ {autoMinScore} · manual trades unaffected</span>
               </span>
               <div className="seg sm" role="tablist" aria-label="Auto-execution minimum score" style={{ width: 168 }}>
-                {[60, 70, 80].map(s => (
+                {[45, 60, 75].map(s => (
                   <button key={s} role="tab" aria-selected={autoMinScore === s} className={autoMinScore === s ? 'on' : ''}
                     onClick={() => { setAutoMinScore(s); try { localStorage.setItem('quantpro.autoMinScore', String(s)); } catch { /* ignore */ } }}>{s}+</button>
                 ))}
@@ -320,7 +320,7 @@ export function PaperPortfolioScreen({ data }: { data: Data }) {
             </div>
             <div className="row gap" style={{ marginTop: 10, flexWrap: 'wrap' }}>
               {state.killSwitch ? (
-                <button className="btn" onClick={() => { paper.setKillSwitch(false); setActionMsg('Kill switch disengaged — entries re-armed (other risk gates still apply).'); }}>Disengage kill switch</button>
+                <button className="btn" onClick={() => { paper.setKillSwitch(false); setActionMsg('Kill switch disengaged — entries re-armed.'); }}>Disengage kill switch</button>
               ) : (
                 <button className="btn danger" onClick={() => { paper.setKillSwitch(true); setActionMsg('Kill switch engaged — all new paper entries blocked (manual and auto). Open positions are NOT auto-closed; use Close all if intended.'); }}>Engage kill switch</button>
               )}
@@ -466,24 +466,18 @@ export function PaperPortfolioScreen({ data }: { data: Data }) {
 
       {acct && (
         <>
+          <div className="bncard" style={{ marginTop: 12 }}>
+            <b>Trading mode — aggressive (fixed)</b>
+            <p className="muted small" style={{ margin: '6px 0 0' }}>
+              Risk 5% of equity per trade · leverage 25× max · all 40 strategies active · no position-count, gross,
+              daily-loss, drawdown or cooldown caps. Exits: TP1 locks the stop at +0.25R, runner exits at TP2 or on the
+              trailing stop (breakeven at +1R, then trailing 1× initial risk). DCA scale-in: +50% at +1R, +25% at +2R.
+              Risk-management settings have been removed — sizing is fixed by design.
+            </p>
+          </div>
+
           <details className="bncard" style={{ marginTop: 12 }}>
-            <summary style={{ cursor: 'pointer' }}><b>Risk &amp; execution settings</b></summary>
-            <p className="muted small">Apply to new entries only (open positions keep their entry leverage/stop). Risk % is a fixed fraction of equity — it never auto-increases after losses (no martingale, no loss-chasing).</p>
-            <div className="bninputgrid">
-              <NumField label="Risk per trade" value={st.riskPerTradePct} step={0.1} min={0} suffix="% equity" title="Fraction of equity risked to the stop on each entry." onChange={v => paper.updateSettings({ riskPerTradePct: v })} />
-              <NumField label="Leverage cap" value={st.leverage} step={1} min={1} suffix="×" title="Caps notional per trade and sets liquidation distance (1/lev − maintenance)." onChange={v => paper.updateSettings({ leverage: v })} />
-              <NumField label="Maintenance margin" value={st.maintenanceMarginPct} step={0.1} min={0} suffix="%" onChange={v => paper.updateSettings({ maintenanceMarginPct: v })} />
-              <NumField label="Max open positions" value={st.maxOpenPositions} step={1} min={1} onChange={v => paper.updateSettings({ maxOpenPositions: Math.round(v) })} />
-              <NumField label="Max gross exposure" value={st.maxGrossPct} step={10} min={0} suffix="% equity" onChange={v => paper.updateSettings({ maxGrossPct: v })} />
-              <NumField label="Daily loss limit" value={st.dailyLossLimitPct} step={0.25} min={0} suffix="% day-start" title="0 = off. Realized losses today (UTC) at/beyond this block new entries until tomorrow." onChange={v => paper.updateSettings({ dailyLossLimitPct: v })} />
-              <NumField label="Cooldown after close" value={st.cooldownMin} step={1} min={0} suffix="min" title="0 = off. Blocks new entries for this long after any position closes." onChange={v => paper.updateSettings({ cooldownMin: Math.round(v) })} />
-              <div className="setrow" style={{ alignSelf: 'end', paddingBottom: 6 }}>
-                <span>One open position per symbol</span>
-                <button type="button" role="switch" aria-checked={st.onePerSymbol} aria-label="One open position per symbol" className="switch"
-                  onClick={() => paper.updateSettings({ onePerSymbol: !st.onePerSymbol })} />
-              </div>
-            </div>
-            <h4 style={{ marginBottom: 4, marginTop: 14 }}>Paper cost model</h4>
+            <summary style={{ cursor: 'pointer' }}><b>Paper cost model</b> <span className="muted small">(fees/spread/slippage/funding charged on paper fills)</span></summary>
             <div className="bninputgrid">
               <NumField label="Taker fee" value={st.costs.takerFeeBps} step={0.5} min={0} suffix="bps/side" onChange={v => paper.updateSettings({ costs: { takerFeeBps: v } })} />
               <NumField label="Half-spread" value={st.costs.halfSpreadBps} step={0.5} min={0} suffix="bps" onChange={v => paper.updateSettings({ costs: { halfSpreadBps: v } })} />

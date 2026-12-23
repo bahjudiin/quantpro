@@ -18,17 +18,10 @@ import type {
 } from './types';
 import { MAJORS } from './types';
 
-export const ARCHETYPE_IDS = ['pullback-long', 'ignition-short', 'momentum-short', 'bb-walk-short', 'trend-ride-long', 'trend-ride-short', 'donchian-short', 'vwap-reclaim-long'] as const;
-export const ARCHETYPE_LABELS: Record<string, string> = {
-  'pullback-long': 'Pullback continuation (long)',
-  'ignition-short': 'Ignition breakdown (short)',
-  'momentum-short': 'MACD momentum continuation (short)',
-  'vwap-reclaim-long': 'VWAP reclaim (long)',
-  'trend-ride-long': 'EMA9 trend ride (long)',
-  'trend-ride-short': 'EMA9 trend ride (short)',
-  'bb-walk-short': 'Bollinger band walk (short)',
-  'donchian-short': 'Donchian ADX breakout (short)',
-};
+import { ARCHETYPES } from '../signals/strategies';
+
+export const ARCHETYPE_IDS: string[] = ARCHETYPES.map(a => a.id);
+export const ARCHETYPE_LABELS: Record<string, string> = Object.fromEntries(ARCHETYPES.map(a => [a.id, a.label]));
 
 export function entryTfSec(tf: string): number { return tf === '4H' ? 14400 : 3600; }
 
@@ -482,6 +475,6 @@ function buildReproduceNotes(cfg: BacktestConfig): string[] {
     notes.push(`Reproduction settings active (margin ${cfg.risk.marginPct}% × ${cfg.risk.leverage}×): sizing/costs mirror the research sweep (3% margin at 25×, ~50bps RT), but entries are signal-archetype triggers on different data — expect differences vs published family metrics. Every delta source is recorded here rather than forced to match.`);
   }
   notes.push('Funding in this workspace is a modeled fixed rate per 8h (positive = longs pay), not historical per-symbol funding; spread/slippage are assumptions, not measured quotes.');
-  notes.push('Exit at TP1 only (TP2 is shown for reference); signal-engine lifecycle semantics are otherwise reused.');
+  notes.push('Exits: TP1 locks the stop at +0.25R, runner exits at TP2 or the trailing stop (breakeven at +1R, then trails 1x risk); DCA scale-in +50% at +1R / +25% at +2R.');
   return notes;
 }

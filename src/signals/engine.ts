@@ -58,6 +58,20 @@ function contextOkFor(id: ArchetypeId, bars: Bar[], ind: IndicatorBundle, t: num
     case 'donchian-short': return ctx.ema20 < ctx.ema50;
     case 'stoch-turn-long': return ctx.trendUp;
     case 'stoch-turn-short': return ctx.trendDown;
+    case 'ema200-flip-long': return ctx.trendUp && ctx.ema50 > e50Prev;
+    case 'ema200-flip-short': return ctx.trendDown && ctx.ema50 < e50Prev;
+    case 'roc-momentum-long': return ctx.trendUp && ctx.ema50 > e50Prev;
+    case 'roc-momentum-short': return ctx.trendDown && ctx.ema50 < e50Prev;
+    case 'vol-impulse-long': return ctx.trendUp;
+    case 'vol-impulse-short': return ctx.trendDown;
+    case 'adx-surge-long': return ctx.trendUp;
+    case 'adx-surge-short': return ctx.trendDown;
+    case 'squeeze-break-long': return ctx.trendUp;
+    case 'squeeze-break-short': return ctx.trendDown;
+    case 'struct-break-long': return ctx.trendUp;
+    case 'struct-break-short': return ctx.trendDown;
+    case 'stoch-extreme-long': return ctx.trendUp;
+    case 'stoch-extreme-short': return ctx.trendDown;
     case 'engulf-long': return ctx.trendUp;
     case 'engulf-short': return ctx.trendDown;
     case 'ema-cross-long': return ctx.ema50 > e50Prev; // rising EMA50: cross context plausible

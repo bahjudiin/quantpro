@@ -57,7 +57,7 @@ const noSpec = () => undefined;
   t('B1 plan ok', plan.ok === true, JSON.stringify(plan));
   if (plan.ok) {
     t('B2 fill includes half-spread+slippage', approx(plan.plan.fillPx, 100.05, 0.001), `${plan.plan.fillPx}`);
-    t('B3 liability risk ≈ $50 riskUsd (< =)', plan.plan.riskUsd <= 50.01 && plan.plan.riskUsd > 49, `${plan.plan.riskUsd}`);
+    t('B3 liability risk ≈ $500 riskUsd (5% default)', plan.plan.riskUsd <= 500.01 && plan.plan.riskUsd > 499, `${plan.plan.riskUsd}`);
     const { state: s2 } = applyEntry(s, r, plan.plan, T0, ids);
     s = s2;
     t('B4 cash after entry = 10000 - margin - fee', approx(cashOf(s), 10000 - plan.plan.marginUsed - plan.plan.entryFee, 0.01), `${cashOf(s)}`);
@@ -183,7 +183,7 @@ const noSpec = () => undefined;
   t('G3 exposure cap enforced', !pe.ok && pe.reason === 'EXPOSURE_CAP', JSON.stringify(pe));
   // Dedicated one-per-symbol check (cap high enough not to mask it)
   {
-    let sOne = acct(10000, { maxOpenPositions: 5 });
+    let sOne = acct(10000, { maxOpenPositions: 5, onePerSymbol: true }); // explicit: default is now off
     const pOne = planEntry(sOne, req(), T0, 10000);
     if (pOne.ok) {
       sOne = applyEntry(sOne, req(), pOne.plan, T0, ids).state;
@@ -204,7 +204,7 @@ const noSpec = () => undefined;
 
 // ---------- H. daily loss limit + cooldown + kill switch ----------
 {
-  let s = acct(10000, { dailyLossLimitPct: 2, cooldownMin: 15 });
+  let s = acct(10000, { riskPerTradePct: 0.5, dailyLossLimitPct: 2, cooldownMin: 15 }); // explicit 0.5% so the ~$52 loss stays under the 2% daily limit (original scenario)
   const p1 = planEntry(s, req(), T0, 10000);
   if (p1.ok) {
     const { state: s1 } = applyEntry(s, req(), p1.plan, T0, ids);
@@ -218,7 +218,7 @@ const noSpec = () => undefined;
     const afterCd = planEntry(s2, req({ episodeKey: 'sample|ep9', symbol: 'BBBUSDT', nativeSymbol: 'BBBUSDT' }), T0 + 3600 + 16 * 60, 10000);
     t('H4 entry allowed after cooldown', afterCd.ok === true, JSON.stringify(afterCd));
     // force daily limit breach: lose ~$250 in one trade via settings risk 2.5%
-    let sB = acct(10000, { riskPerTradePct: 2.5, cooldownMin: 0 });
+    let sB = acct(10000, { riskPerTradePct: 2.5, dailyLossLimitPct: 2, cooldownMin: 0 }); // explicit 2% daily limit (default now off)
     const pB = planEntry(sB, req(), T0, 10000);
     if (pB.ok) {
       const { state: sb1 } = applyEntry(sB, req(), pB.plan, T0, ids);
@@ -256,7 +256,22 @@ const noSpec = () => undefined;
   t('I3 fill at limit + half-spread', approx(r.state.positions[0].entryPx, 100.5 * 1.0002, 0.001), `${r.state.positions[0].entryPx}`);
   // TP1 exit on tick
   const r2 = evaluatePriceTick(r.state, new Map([['AAAUSDT', 106.5]]), T0 + 10800, ids, 10000, noSpec);
-  t('I4 TP1 auto-exit on tick', r2.state.positions[0].closedAtSec !== undefined && r2.state.positions[0].outcome === 'TP1', JSON.stringify(r2.events));
+  t('I4 TP1 locks stop, runner continues (no full exit)', r2.state.positions[0].closedAtSec === undefined && r2.state.positions[0].tp1Hit === true && r2.events.some(e => e.includes('TP1 hit')), JSON.stringify(r2.events));
+  // TP2 runner exit + trailing-stop exit on the same entry path
+  {
+    let sT = acct(10000, { cooldownMin: 0 });
+    const plT = planEntry(sT, req({ tp2: 112 }), T0, 10000);
+    if (plT.ok) {
+      const { state: sT1 } = applyEntry(sT, req({ tp2: 112 }), plT.plan, T0, ids);
+      const rt1 = evaluatePriceTick(sT1, new Map([['AAAUSDT', 107]]), T0 + 3600, ids, 10000, noSpec);
+      t('I4b TP1 lock applied on tick', rt1.state.positions[0].tp1Hit === true && rt1.state.positions[0].sl > rt1.state.positions[0].entryPx - 1, JSON.stringify(rt1.events));
+      const rt2 = evaluatePriceTick(rt1.state, new Map([['AAAUSDT', 113]]), T0 + 7200, ids, 10000, noSpec);
+      t('I4c TP2 runner exit', rt2.state.positions[0].outcome === 'TP2' && rt2.state.positions[0].closedAtSec !== undefined, JSON.stringify(rt2.events));
+      const rt3 = evaluatePriceTick(rt1.state, new Map([['AAAUSDT', 102]]), T0 + 7200, ids, 10000, noSpec);
+      t('I4d trailing stop exit', rt3.state.positions[0].outcome === 'TRAIL', JSON.stringify(rt3.events));
+      t('I4e DCA scale-in added on the way up', (rt1.state.positions[0].dcaStage ?? 0) >= 1, `stage=${rt1.state.positions[0].dcaStage}`);
+    }
+  }
   // expiry
   const r3 = evaluatePriceTick(s, new Map([['AAAUSDT', 101]]), T0 + 25 * 3600, ids, 10000, noSpec);
   t('I5 pending expires', r3.state.pending.length === 0 && r3.state.positions.length === 0);
@@ -267,7 +282,7 @@ const noSpec = () => undefined;
   const sC = cancelPending(s, 'ord-1', T0 + 100);
   t('I7 cancel removes pending', sC.pending.length === 0 && sC.autoLog.length > 0);
   // SL exit on tick with gap
-  let s2 = acct(10000, { cooldownMin: 0 });
+  let s2 = acct(10000, { cooldownMin: 0, leverage: 5 }); // explicit 5x: at 25x the 95 gap tick would liquidate before the SL check
   const pl = planEntry(s2, req(), T0, 10000);
   if (pl.ok) {
     const { state: sa } = applyEntry(s2, req(), pl.plan, T0, ids);
@@ -385,7 +400,7 @@ const noSpec = () => undefined;
   t('M3 cost edits keep presetId', costsOnly.presetId === 'balanced' && costsOnly.costs.takerFeeBps === 4 && costsOnly.costs.slippageBps === bal.costs.slippageBps);
   const repro = applyPreset(base, 'reproduction');
   t('M4 reproduction preset is explicit 25x', repro.leverage === 25 && repro.presetId === 'reproduction');
-  t('M5 default settings carry conservative preset', base.presetId === 'conservative' && base.maxDrawdownPct === 10 && base.maxSpreadBps === 30 && base.minLiquidityUsd === 100000);
+  t('M5 default settings are fixed aggressive mode', base.presetId === null && base.riskPerTradePct === 5 && base.leverage === 25 && base.maxDrawdownPct === 0 && base.maxSpreadBps === 0 && base.minLiquidityUsd === 0);
 }
 
 // ---------- N. global pause vs emergency stop + drawdown halt ----------
@@ -398,7 +413,7 @@ const noSpec = () => undefined;
   const s2 = resumeEntries(s, T0 + 30, ids, 10000);
   t('N3 resume re-arms', planEntry(s2, req(), T0 + 40, 10000).ok === true);
   // drawdown halt: peak 10000, equity 8900 = -11% vs limit 10%
-  let sD = acct();
+  let sD = acct(10000, { maxDrawdownPct: 10 }); // explicit 10% halt (default now off)
   sD = updateEquityPeak(sD, 10000);
   const halted = applyDrawdownHalt(sD, 8900, T0 + 100, ids);
   t('N4 drawdown halt pauses with reason', halted.entriesPaused && halted.pauseReason === 'max_drawdown');
@@ -417,7 +432,7 @@ const noSpec = () => undefined;
 
 // ---------- O. pre-trade checks: spread, liquidity, geometry, preview numbers ----------
 {
-  const s = acct();
+  const s = acct(10000, { maxSpreadBps: 30, minLiquidityUsd: 100000 }); // explicit caps (defaults now off)
   const r = req();
   const wide = runPreTradeChecks(s, r, { nowSec: T0, equityNow: 10000, observed: { px: 100, source: 'live okx', fresh: true, bid: 99.9, ask: 100.5, turnoverUsd: 5_000_000 } });
   const spreadCheck = wide.checks.find(c => c.id === 'spread');

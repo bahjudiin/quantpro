@@ -67,17 +67,20 @@ export function sanitizePaperState(loaded: unknown): PaperAccountState {
     ...DEFAULT_PAPER_SETTINGS,
     ...settingsRaw,
     presetId: typeof settingsRaw.presetId === 'string' || settingsRaw.presetId === null ? (settingsRaw.presetId as string | null) : DEFAULT_PAPER_SETTINGS.presetId,
-    riskPerTradePct: num(settingsRaw.riskPerTradePct, DEFAULT_PAPER_SETTINGS.riskPerTradePct),
-    leverage: num(settingsRaw.leverage, DEFAULT_PAPER_SETTINGS.leverage),
+    // Fixed aggressive trading mode (trader request 2026-12-23): 5% risk/trade at
+    // 25x on every entry, caps/limits OFF. Forced on load like cooldownMin below —
+    // stored risk settings from older versions (or imported backups) do not resurrect.
+    riskPerTradePct: 5,
+    leverage: 25,
     maintenanceMarginPct: num(settingsRaw.maintenanceMarginPct, DEFAULT_PAPER_SETTINGS.maintenanceMarginPct),
-    maxOpenPositions: num(settingsRaw.maxOpenPositions, DEFAULT_PAPER_SETTINGS.maxOpenPositions),
-    maxGrossPct: num(settingsRaw.maxGrossPct, DEFAULT_PAPER_SETTINGS.maxGrossPct),
-    dailyLossLimitPct: num(settingsRaw.dailyLossLimitPct, DEFAULT_PAPER_SETTINGS.dailyLossLimitPct),
-    maxDrawdownPct: num(settingsRaw.maxDrawdownPct, DEFAULT_PAPER_SETTINGS.maxDrawdownPct),
+    maxOpenPositions: 999,
+    maxGrossPct: 10000,
+    dailyLossLimitPct: 0,
+    maxDrawdownPct: 0,
     cooldownMin: 0, // cooldown removed — entries are never blocked by an after-close timer
-    maxSpreadBps: num(settingsRaw.maxSpreadBps, DEFAULT_PAPER_SETTINGS.maxSpreadBps),
-    minLiquidityUsd: num(settingsRaw.minLiquidityUsd, DEFAULT_PAPER_SETTINGS.minLiquidityUsd),
-    onePerSymbol: typeof settingsRaw.onePerSymbol === 'boolean' ? settingsRaw.onePerSymbol : DEFAULT_PAPER_SETTINGS.onePerSymbol,
+    maxSpreadBps: 0,
+    minLiquidityUsd: 0,
+    onePerSymbol: false, // many overlapping signals per symbol are allowed
     autoExecute: typeof settingsRaw.autoExecute === 'boolean' ? settingsRaw.autoExecute : DEFAULT_PAPER_SETTINGS.autoExecute,
     costs: {
       takerFeeBps: num(costsRaw.takerFeeBps, DEFAULT_PAPER_COSTS.takerFeeBps),
@@ -281,6 +284,7 @@ export interface EntryRequest {
   fillKind: 'market' | 'limit';
   sl: number;
   tp1: number | null;
+  tp2?: number | null;
   spec?: SymbolSpec;
   priceSource: string;
 }
@@ -349,7 +353,10 @@ export function applyEntry(s: PaperAccountState, req: EntryRequest, plan: EntryP
     symbol: req.symbol, nativeSymbol: req.nativeSymbol, venue: req.venue, direction: req.direction,
     priceKey: req.nativeSymbol ?? req.symbol,
     qty: plan.qty, entryPx: plan.fillPx, intendedPx: req.observedPx,
-    sl: req.sl, tp1: req.tp1, liqPx: plan.liqPx, marginUsed: r2(plan.marginUsed),
+    sl: req.sl, tp1: req.tp1, tp2: req.tp2 ?? null, tp1Hit: false,
+    bestPx: plan.fillPx, initEntryPx: plan.fillPx, initQty: plan.qty,
+    riskDist: Math.abs(plan.fillPx - req.sl), dcaStage: 0,
+    liqPx: plan.liqPx, marginUsed: r2(plan.marginUsed),
     leverage: plan.leverage, notional: r2(plan.notional), entryFee: r2(plan.entryFee),
     fundingUsd: 0, openedAtSec: nowSec,
     lastFundingBoundarySec: Math.floor(nowSec / FUNDING_PERIOD) * FUNDING_PERIOD,
@@ -371,7 +378,7 @@ export function closePositionAt(
   if (!pos || pos.closedAtSec !== undefined) return s;
   const costs = s.settings.costs;
   const long = pos.direction === 'LONG';
-  const isLimit = opts.outcome === 'TP1';
+  const isLimit = opts.outcome === 'TP1' || opts.outcome === 'TP2';
   const adjRate = (costs.halfSpreadBps + (isLimit ? 0 : costs.slippageBps)) / 10000;
   const tick = 0; // paper exits use observed prices; tick rounding applied at entry only (disclosed)
   void tick;
@@ -600,7 +607,7 @@ export function evaluatePriceTick(
     const req: EntryRequest = {
       episodeKey: o.episodeKey, source: o.source, label: o.label, symbol: o.symbol,
       nativeSymbol: o.nativeSymbol, venue: o.venue, direction: o.direction,
-      observedPx: o.limitPx, fillKind: 'limit', sl: o.sl, tp1: o.tp1,
+      observedPx: o.limitPx, fillKind: 'limit', sl: o.sl, tp1: o.tp1, tp2: o.tp2 ?? null,
       spec: specFor(o.priceKey), priceSource: 'pending limit filled on observed price touch',
     };
     // Exclude this order itself from the duplicate check during its own fill.
@@ -621,25 +628,88 @@ export function evaluatePriceTick(
     }
   }
   state = { ...state, pending: remaining };
-  // 2) open positions: liquidation → SL/gap → TP1
-  for (const p of openPositionsOf(state)) {
-    const px = marks.get(p.priceKey);
+  // 2) open positions: liquidation → trailing/BE stop → TP1 lock → TP2 runner → DCA scale-in.
+  // Exit model: at +1R the stop moves to breakeven and then trails 1x initial risk
+  // behind the best mark; TP1 locks the stop at +0.25R and the runner continues to
+  // TP2 under the trailing stop; DCA adds +50% at +1R and +25% at +2R (favorable
+  // moves only, fees + margin reserved from cash).
+  const replacePos = (s: PaperAccountState, np: PaperPosition): PaperAccountState => ({ ...s, positions: s.positions.map(x => x.id === np.id ? np : x) });
+  const costsNow = state.settings.costs;
+  for (const p0 of openPositionsOf(state)) {
+    const px = marks.get(p0.priceKey);
     if (px === undefined) continue;
+    let p = state.positions.find(x => x.id === p0.id) ?? p0;
+    if (p.closedAtSec !== undefined) continue;
     const long = p.direction === 'LONG';
     if (p.liqPx !== null && (long ? px <= p.liqPx : px >= p.liqPx)) {
       state = closePositionAt(state, p.id, { rawPx: p.liqPx, outcome: 'LIQ', nowSec, idGen, note: 'Liquidated at liquidation price (isolated margin)' });
       events.push(`${p.symbol} liquidated (paper)`);
       continue;
     }
+    const entry0 = p.initEntryPx ?? p.entryPx;
+    const riskDist = p.riskDist && p.riskDist > 0 ? p.riskDist : Math.abs(entry0 - p.sl);
+    const best = long ? Math.max(p.bestPx ?? entry0, px) : Math.min(p.bestPx ?? entry0, px);
+    let sl = p.sl;
+    if (riskDist > 0) {
+      const favR = long ? (best - entry0) / riskDist : (entry0 - best) / riskDist;
+      if (favR >= 1) sl = long ? Math.max(sl, entry0, best - riskDist) : Math.min(sl, entry0, best + riskDist);
+      if (p.tp1Hit) {
+        const lock = long ? entry0 + 0.25 * riskDist : entry0 - 0.25 * riskDist;
+        sl = long ? Math.max(sl, lock) : Math.min(sl, lock);
+      }
+    }
+    if (sl !== p.sl || best !== (p.bestPx ?? entry0)) {
+      p = { ...p, sl, bestPx: best };
+      state = replacePos(state, p);
+    }
     if (long ? px <= p.sl : px >= p.sl) {
       const gap = long ? px < p.sl : px > p.sl;
-      state = closePositionAt(state, p.id, { rawPx: px, outcome: gap ? 'SL_GAP' : 'SL', nowSec, idGen, note: gap ? 'Gapped through stop — exited at observed price' : 'Stop hit' });
-      events.push(`${p.symbol} stopped out (${gap ? 'gap' : 'SL'})`);
+      const trailed = long ? p.sl > entry0 : p.sl < entry0;
+      // A profit-locked (trailed) stop reports TRAIL even when the tick jumps
+      // past it; SL_GAP is reserved for gaps through the original stop.
+      const outcome: PositionOutcome = trailed ? 'TRAIL' : gap ? 'SL_GAP' : 'SL';
+      state = closePositionAt(state, p.id, { rawPx: px, outcome, nowSec, idGen, note: trailed ? 'Trailing stop hit' : gap ? 'Gapped through stop — exited at observed price' : 'Stop hit' });
+      events.push(trailed ? `${p.symbol} trailing stop hit` : gap ? `${p.symbol} stopped out (gap)` : `${p.symbol} stopped out (SL)`);
       continue;
     }
-    if (p.tp1 !== null && (long ? px >= p.tp1 : px <= p.tp1)) {
-      state = closePositionAt(state, p.id, { rawPx: p.tp1, outcome: 'TP1', nowSec, idGen, note: 'TP1 limit' });
-      events.push(`${p.symbol} TP1 hit`);
+    if (!p.tp1Hit && p.tp1 !== null && (long ? px >= p.tp1 : px <= p.tp1) && riskDist > 0) {
+      const lock = long ? entry0 + 0.25 * riskDist : entry0 - 0.25 * riskDist;
+      const nsl = long ? Math.max(p.sl, lock) : Math.min(p.sl, lock);
+      p = { ...p, tp1Hit: true, sl: nsl };
+      state = replacePos(state, p);
+      state = appendAudit(state, 'TRAIL_MOVE', `${p.symbol} TP1 hit — stop locked at +0.25R (${nsl.toFixed(6)}), runner continues to TP2 under trailing stop.`, nowSec, idGen, p.id);
+      events.push(`${p.symbol} TP1 hit — stop locked, runner to TP2 (trailing)`);
+    }
+    if (p.tp1Hit && p.tp2 != null && (long ? px >= p.tp2 : px <= p.tp2)) {
+      state = closePositionAt(state, p.id, { rawPx: p.tp2, outcome: 'TP2', nowSec, idGen, note: 'TP2 limit (runner)' });
+      events.push(`${p.symbol} TP2 hit`);
+      continue;
+    }
+    if (riskDist > 0 && p.initQty) {
+      const favNow = long ? (px - entry0) / riskDist : (entry0 - px) / riskDist;
+      const stage = p.dcaStage ?? 0;
+      const frac = stage === 0 && favNow >= 1 ? 0.5 : stage === 1 && favNow >= 2 ? 0.25 : 0;
+      if (frac > 0) {
+        const addQty = p.initQty * frac;
+        const fillAdj = long ? px * (1 + costsNow.halfSpreadBps / 10000) : px * (1 - costsNow.halfSpreadBps / 10000);
+        const addNotional = addQty * fillAdj;
+        const addMargin = addNotional / Math.max(p.leverage, 1e-9);
+        const addFee = addNotional * (costsNow.takerFeeBps / 10000);
+        if (cashOf(state) >= addMargin + addFee) {
+          const newQty = p.qty + addQty;
+          const avgEntry = (p.qty * p.entryPx + addQty * fillAdj) / newQty;
+          const liqDist = 1 / Math.max(p.leverage, 1e-9) - state.settings.maintenanceMarginPct / 100;
+          const nliq = liqDist > 0 ? (long ? avgEntry * (1 - liqDist) : avgEntry * (1 + liqDist)) : null;
+          const ledger = pushLedger(state, [
+            { id: idGen('led'), atSec: nowSec, kind: 'margin_reserve', amountUsd: -r2(addMargin), refId: p.id, note: `DCA margin ${p.symbol}` },
+            { id: idGen('led'), atSec: nowSec, kind: 'fee', amountUsd: -r2(addFee), refId: p.id, note: 'DCA entry fee' },
+          ]);
+          p = { ...p, qty: newQty, entryPx: avgEntry, liqPx: nliq, marginUsed: r2(p.marginUsed + addMargin), notional: r2(newQty * avgEntry), entryFee: r2(p.entryFee + addFee), dcaStage: stage + 1 };
+          state = replacePos({ ...state, ledger }, p);
+          state = appendAudit(state, 'DCA_ADD', `${p.symbol} DCA scale-in stage ${stage + 1}: +${(frac * 100).toFixed(0)}% qty @ ${fillAdj.toFixed(6)} (avg ${avgEntry.toFixed(6)}).`, nowSec, idGen, p.id);
+          events.push(`${p.symbol} DCA +${(frac * 100).toFixed(0)}% added`);
+        }
+      }
     }
   }
   return { state, events };
@@ -676,7 +746,7 @@ export function fillPendingAtMarket(
   const req: EntryRequest = {
     episodeKey: o.episodeKey, source: o.source, label: o.label, symbol: o.symbol,
     nativeSymbol: o.nativeSymbol, venue: o.venue, direction: o.direction,
-    observedPx, fillKind: 'market', sl: o.sl, tp1: o.tp1,
+    observedPx, fillKind: 'market', sl: o.sl, tp1: o.tp1, tp2: o.tp2 ?? null,
     spec: specFor(o.priceKey), priceSource: 'pending limit converted to market at observed price',
   };
   const stateWithout = { ...s, pending: s.pending.filter(x => x.id !== orderId) };

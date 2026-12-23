@@ -34,13 +34,13 @@ const LS_FORWARD = 'quantpro.forward.v1';
 export interface EnterResult { ok: boolean; message: string; positionId?: string }
 export interface ManualArgs {
   label: string; symbol: string; nativeSymbol?: string; venue: string;
-  direction: 'LONG' | 'SHORT'; sl: number; tp1: number | null;
+  direction: 'LONG' | 'SHORT'; sl: number; tp1: number | null; tp2?: number | null;
   episodeKey?: string | null; source: 'manual' | 'chart' | 'historical';
 }
 
 export interface TicketArgs {
   symbol: string; nativeSymbol?: string; venue?: string;
-  direction: 'LONG' | 'SHORT'; sl: number; tp1: number | null;
+  direction: 'LONG' | 'SHORT'; sl: number; tp1: number | null; tp2?: number | null;
   episodeKey?: string | null; label?: string;
 }
 
@@ -372,7 +372,7 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
           id: idGenRef.current('ord'), episodeKey: key, source: 'auto' as const, label: rec.archetype,
           symbol: rec.symbol, nativeSymbol: rec.nativeSymbol, venue: rec.venue,
           priceKey: rec.nativeSymbol ?? rec.symbol, direction: rec.direction,
-          limitPx, zone: rec.entryZone, sl: rec.invalidation, tp1: rec.tp1, score: rec.score,
+          limitPx, zone: rec.entryZone, sl: rec.invalidation, tp1: rec.tp1, tp2: rec.tp2, score: rec.score,
           expiresAtSec: rec.expiresAtSec, createdAtSec: nowSec,
         };
         paperState = addPending(base, order, nowSec, idGenRef.current);
@@ -511,7 +511,7 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
     return enterWith({
       episodeKey: `${rec.venue}|${rec.episodeKey}`, source: 'manual', label: rec.archetype,
       symbol: rec.symbol, nativeSymbol: rec.nativeSymbol, venue: rec.venue, direction: rec.direction,
-      observedPx: price.px, fillKind: 'market', sl: rec.invalidation, tp1: rec.tp1,
+      observedPx: price.px, fillKind: 'market', sl: rec.invalidation, tp1: rec.tp1, tp2: rec.tp2,
       spec: specFor(stKey, rec.nativeSymbol),
       priceSource: `${price.source}${rec.provisional ? ' · provisional signal' : ''}`,
     });
@@ -527,7 +527,7 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
     return enterWith({
       episodeKey: args.episodeKey ?? null, source: args.source, label: args.label,
       symbol: args.symbol, nativeSymbol: args.nativeSymbol, venue: args.venue, direction: args.direction,
-      observedPx: price.px, fillKind: 'market', sl: args.sl, tp1: args.tp1,
+      observedPx: price.px, fillKind: 'market', sl: args.sl, tp1: args.tp1, tp2: args.tp2 ?? null,
       spec: specFor(stKey, args.nativeSymbol), priceSource: price.source,
     });
   }, [enterWith, resolvePrice, specFor]);
@@ -675,7 +675,7 @@ export function PaperProvider({ sampleBars, children }: { sampleBars: Record<str
       symbol: args.symbol, nativeSymbol: args.nativeSymbol,
       venue: args.venue ?? snapRef.current.snap.venue ?? 'sample',
       direction: args.direction, observedPx: observed.px ?? 0, fillKind: 'market',
-      sl: args.sl, tp1: args.tp1, spec: specFor(priceKey, args.nativeSymbol),
+      sl: args.sl, tp1: args.tp1, tp2: args.tp2 ?? null, spec: specFor(priceKey, args.nativeSymbol),
       priceSource: observed.source,
     };
     const { checks, plan } = runPreTradeChecks(s, req, { nowSec, equityNow: eq, observed });

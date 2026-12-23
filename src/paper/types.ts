@@ -60,18 +60,18 @@ export const RISK_PRESETS: RiskPreset[] = [
 ];
 
 export const DEFAULT_PAPER_SETTINGS: PaperSettings = {
-  presetId: 'conservative',
-  riskPerTradePct: 0.5,
-  leverage: 5,
+  presetId: null, // fixed aggressive mode (trader request 2026-12-23): no risk presets/settings UI
+  riskPerTradePct: 5, // 5% of equity risked to the stop on EVERY trade
+  leverage: 25, // max leverage by default (liquidation ~3.5% away at 25x, 0.5% mmr)
   maintenanceMarginPct: 0.5,
-  maxOpenPositions: 5,
-  maxGrossPct: 100,
-  dailyLossLimitPct: 2,
-  maxDrawdownPct: 10,
+  maxOpenPositions: 999, // effectively uncapped: many strategies/signals trade concurrently
+  maxGrossPct: 10000, // effectively off
+  dailyLossLimitPct: 0, // off
+  maxDrawdownPct: 0, // off
   cooldownMin: 0, // cooldown removed (was 15)
-  maxSpreadBps: 30,
-  minLiquidityUsd: 100000,
-  onePerSymbol: true,
+  maxSpreadBps: 0, // off
+  minLiquidityUsd: 0, // off
+  onePerSymbol: false,
   autoExecute: true, // ON by default: ready live signals auto-place paper pending limits (kill-switch/pause still block)
   costs: { ...DEFAULT_PAPER_COSTS },
 };
@@ -88,7 +88,7 @@ export interface LedgerEntry {
   note?: string;
 }
 
-export type PositionOutcome = 'MANUAL' | 'TP1' | 'SL' | 'SL_GAP' | 'LIQ';
+export type PositionOutcome = 'MANUAL' | 'TP1' | 'TP2' | 'TRAIL' | 'SL' | 'SL_GAP' | 'LIQ';
 export type PositionSource = 'manual' | 'auto' | 'chart' | 'historical';
 
 export interface PaperPosition {
@@ -106,6 +106,13 @@ export interface PaperPosition {
   intendedPx: number; // observed price / limit price before cost adjustment
   sl: number;
   tp1: number | null;
+  tp2?: number | null; // runner target after TP1 locks the stop (exit there or on the trailing stop)
+  tp1Hit?: boolean; // TP1 reached: stop locked at +0.25R, trailing stop active
+  bestPx?: number; // best favorable mark seen (drives the trailing stop)
+  initEntryPx?: number; // initial fill price (DCA/trailing levels anchor here)
+  initQty?: number; // initial quantity (DCA tranche sizing anchors here)
+  riskDist?: number; // initial per-unit risk distance |entry0 - sl0|
+  dcaStage?: number; // 0 = none, 1 = +50% tranche added at +1R, 2 = +25% added at +2R
   liqPx: number | null;
   marginUsed: number;
   leverage: number;
@@ -138,6 +145,7 @@ export interface PendingOrder {
   zone: [number, number];
   sl: number;
   tp1: number | null;
+  tp2?: number | null;
   score: number;
   expiresAtSec: number;
   createdAtSec: number;
@@ -154,7 +162,7 @@ export interface ResetTombstone {
 export type AuditKind =
   | 'ACCOUNT_CREATED' | 'ACCOUNT_RESET' | 'ENTRY_OPENED' | 'ENTRY_BLOCKED' | 'PENDING_PLACED'
   | 'PENDING_FILLED' | 'PENDING_CHASED' | 'PENDING_CANCELLED' | 'EXIT' | 'FUNDING' | 'PAUSE_ON' | 'PAUSE_OFF'
-  | 'EMERGENCY_ON' | 'EMERGENCY_OFF' | 'DRAWDOWN_HALT' | 'CLOSE_ALL' | 'LEVELS_EDIT'
+  | 'EMERGENCY_ON' | 'EMERGENCY_OFF' | 'DRAWDOWN_HALT' | 'CLOSE_ALL' | 'LEVELS_EDIT' | 'DCA_ADD' | 'TRAIL_MOVE'
   | 'RECONCILE' | 'AUTO_SKIP' | 'SETTINGS' | 'LEGACY';
 
 export interface AuditEntry {

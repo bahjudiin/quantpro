@@ -25,7 +25,7 @@ export function BacktestUi({ barsBySymbol, preset, onClose }: Props) {
   const [symbol, setSymbol] = useState('ALL');
   const [tf, setTf] = useState<LabTf>('1H');
   const [capital, setCapital] = useState(10000);
-  const [riskPct, setRiskPct] = useState(0.5);
+  const [riskPct, setRiskPct] = useState(5); // default 5%/trade (aggressive fixed mode)
   const [tpScale, setTpScale] = useState(1);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +59,7 @@ export function BacktestUi({ barsBySymbol, preset, onClose }: Props) {
     // Let the pressed state paint before the (synchronous) replay blocks.
     await new Promise(r => setTimeout(r, 40));
     try {
-      const res = await runLabBacktest({ barsBySymbol, archetype: useArch, symbol: useSym, tf, capital: capital || 10000, riskPct: riskPct || 0.5, tpScale });
+      const res = await runLabBacktest({ barsBySymbol, archetype: useArch, symbol: useSym, tf, capital: capital || 10000, riskPct: riskPct || 5, tpScale });
       setResult(res);
       setRanLabel(`${useArch === 'ALL' ? 'All archetypes' : ARCHETYPE_LABELS[useArch] ?? useArch} · ${useSym === 'ALL' ? `${symbols.length} symbols` : useSym} · ${tf}`);
     } catch (e) {
@@ -123,7 +123,7 @@ export function BacktestUi({ barsBySymbol, preset, onClose }: Props) {
         </div>
         <div className="bnkv"><span className="k">Risk per trade (%)</span>
           <span className="row gap" style={{ alignItems: 'center' }}>
-            {[0.5, 1, 2].map(rp => (
+            {[1, 2, 5].map(rp => (
               <button key={rp} type="button" className={`pillbtn ${riskPct === rp ? 'on' : ''}`} aria-pressed={riskPct === rp}
                 onClick={() => setRiskPct(rp)}>{rp}%</button>
             ))}

@@ -104,7 +104,10 @@ export async function runReplay(opts: ReplayOptions): Promise<ReplayResult> {
           const rec = recordFromAssessment(a, {
             symbol, venue: 'sample', tf: opts.tf, barTimeSec: bars[t][0], cfg,
           });
-          rec.episodeKey = `${symbol}|${a.direction}|${opts.tf}|${a.archetype}|${a.setup.anchorTimeSec}`;
+          const baseKey = `${symbol}|${a.direction}|${opts.tf}|${a.archetype}|${a.setup.anchorTimeSec}`;
+          // The same anchor can re-trigger after the prior episode terminated:
+          // suffix with the bar index so episode keys stay unique (idempotency).
+          rec.episodeKey = recIndexById.has(baseKey) ? `${baseKey}#${t}` : baseKey;
           rec.id = rec.episodeKey;
           rec.atrAtSignal = at(ind.atr14, t) ?? 0;
           recIndexById.set(rec.id, records.length);

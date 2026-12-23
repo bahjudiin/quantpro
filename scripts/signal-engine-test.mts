@@ -7,7 +7,7 @@ import { resolve } from 'node:path';
 import type { Bar } from '../src/signals/types.ts';
 import { DEFAULT_SIGNAL_CONFIG, REASON } from '../src/signals/types.ts';
 import { ema, rsiSeries, atrSeries, computeIndicators } from '../src/signals/indicators.ts';
-import { pullbackLong, familyVotes, emaCrossLong, emaCrossShort, rsiReversalLong, rsiReversalShort, squeezeLong, squeezeShort, ARCHETYPES, DISABLED_ARCHETYPES } from '../src/signals/strategies.ts';
+import { pullbackLong, familyVotes, emaCrossLong, emaCrossShort, rsiReversalLong, rsiReversalShort, squeezeLong, squeezeShort, ARCHETYPES, DISABLED_ARCHETYPES, TRIGGER_FNS } from '../src/signals/strategies.ts';
 import { assessAt, recordFromAssessment, advanceRecord, stepRecord } from '../src/signals/engine.ts';
 import { runReplay, assessLatest } from '../src/signals/replay.ts';
 
@@ -293,9 +293,18 @@ console.log('== scenario L: replay causality ==');
   const cutAt = 72;
   const trunc = await replayOne(bars.slice(0, cutAt));
   const cutoffTime = bars[cutAt - 1][0];
+  // Causality claim, stated precisely: records CREATED by the cutoff must be
+  // identical (id + creation event), and records PROMOTED by the cutoff must
+  // also match on geometry. A candidate created before the cutoff but promoted
+  // after it legitimately carries post-cutoff promotion geometry in the full
+  // run — comparing that would flag legitimate future promotion as leakage.
   const norm = (recs: typeof full.records) => recs
     .filter(r => r.qualifiedAtSec <= cutoffTime)
-    .map(r => `${r.id}|${r.qualifiedAtSec}|${r.entryRef}|${r.invalidation}|${r.tp1}|${r.events[0].kind}`)
+    .map(r => {
+      const base = `${r.id}|${r.qualifiedAtSec}|${r.events[0]?.kind}@${r.events[0]?.t}`;
+      const q = r.events.find(e => e.kind === 'qualified');
+      return q && q.t <= cutoffTime ? `${base}|${r.entryRef}|${r.invalidation}|${r.tp1}` : base;
+    })
     .sort();
   const a = norm(full.records), b = norm(trunc.records);
   ok(JSON.stringify(a) === JSON.stringify(b), 'signals up to cutoff identical full vs truncated (no leakage)',
@@ -430,7 +439,9 @@ console.log('== new archetypes ==');
 
   // Registry completeness: 26 archetypes; assessAt covers every ENABLED archetype
   // (proven losers/dormant families are disabled by the sample sweeps and never evaluated).
-  ok(ARCHETYPES.length === 26, 'archetype registry has 26 entries', String(ARCHETYPES.length));
+  ok(ARCHETYPES.length === 40, 'archetype registry has 40 entries', String(ARCHETYPES.length));
+  ok(ARCHETYPES.every(a => typeof TRIGGER_FNS[a.id] === 'function'), 'every archetype has a trigger function');
+  ok(DISABLED_ARCHETYPES.size === 0, 'all archetypes enabled (no disabled set)', String(DISABLED_ARCHETYPES.size));
   const allAssess = assessAt(barsL, indL, barsL.length - 1, CFG, '1H');
   const enabledIds = ARCHETYPES.map(a => a.id).filter(id => !DISABLED_ARCHETYPES.has(id));
   ok(allAssess.length === enabledIds.length && enabledIds.every(id => allAssess.some(x => x.archetype === id)),

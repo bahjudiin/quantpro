@@ -41,7 +41,7 @@ const check = (name: string, cond: boolean, extra = '') => {
   check('P10 misshapen account -> null (honest empty)', sanitizePaperState({ account: { startBalance: 'x' } }).account === null);
   const good = emptyPaperState();
   const kept = sanitizePaperState({ ...good, settings: { ...DEFAULT_PAPER_SETTINGS, leverage: 7 } });
-  check('P11 well-formed settings pass through', kept.settings.leverage === 7);
+  check('P11 aggressive mode forced on load (5% risk, 25x)', kept.settings.leverage === 25 && kept.settings.riskPerTradePct === 5);
 }
 
 /* ---- S. live signal records sanitize (was: "reading 'venue'" on null row) ---- */

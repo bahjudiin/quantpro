@@ -39,7 +39,7 @@ export interface SimResult {
   rejected: RejectedEntry[];
   realizedCurve: [number, number][];
   mtmCurve: [number, number][];
-  stats: { ambiguous: number; gaps: number; liq: number; fills: number };
+  stats: { ambiguous: number; gaps: number; liq: number; fills: number; dca: number };
 }
 
 interface OpenPos {
@@ -54,6 +54,13 @@ interface OpenPos {
   levUsed: number;
   sl: number;
   tp1: number;
+  tp2: number;
+  riskDist0: number; // initial per-unit risk |entry0 - sl0|
+  initEntryPx: number;
+  initQty: number;
+  bestPx: number; // best favorable extreme (drives trailing stop)
+  tp1Hit: boolean;
+  dcaStage: number; // 0 none, 1 after +50% tranche, 2 after +25% tranche
   liqPx: number | null;
   riskUsd: number;
   fundingUsd: number;
@@ -109,7 +116,7 @@ export function simulatePortfolio(
   const mtmCurve: [number, number][] = [];
   let equity = risk.initialEquity;
   const open: OpenPos[] = [];
-  const stats = { ambiguous: 0, gaps: 0, liq: 0, fills: 0 };
+  const stats = { ambiguous: 0, gaps: 0, liq: 0, fills: 0, dca: 0 };
   let tradeSeq = 0;
 
   const reject = (e: EntrySpec, reason: string) =>
@@ -172,25 +179,76 @@ export function simulatePortfolio(
     if (outcome === 'LIQ') stats.liq++;
   }
 
-  function exitDecision(pos: OpenPos, bar: Bar): { outcome: TradeRecord['outcome']; rawPx: number; kind: 'limit' | 'market'; ambiguous?: boolean } | null {
-    const [t, o, h, l] = bar;
-    if (t >= pos.timeoutAt) return { outcome: 'TIME', rawPx: o, kind: 'market' };
-    if (pos.dirSign === 1) {
-      if (o <= pos.sl) return { outcome: 'SL_GAP', rawPx: o, kind: 'market' };
-      if (pos.liqPx !== null && l <= pos.liqPx) return { outcome: 'LIQ', rawPx: pos.liqPx, kind: 'market' };
-      const slHit = l <= pos.sl;
-      const tpHit = h >= pos.tp1;
-      if (slHit) return { outcome: 'SL', rawPx: pos.sl, kind: 'market', ambiguous: tpHit };
-      if (tpHit) return { outcome: 'TP1', rawPx: pos.tp1, kind: 'limit' };
-    } else {
-      if (o >= pos.sl) return { outcome: 'SL_GAP', rawPx: o, kind: 'market' };
-      if (pos.liqPx !== null && h >= pos.liqPx) return { outcome: 'LIQ', rawPx: pos.liqPx, kind: 'market' };
-      const slHit = h >= pos.sl;
-      const tpHit = l <= pos.tp1;
-      if (slHit) return { outcome: 'SL', rawPx: pos.sl, kind: 'market', ambiguous: tpHit };
-      if (tpHit) return { outcome: 'TP1', rawPx: pos.tp1, kind: 'limit' };
+  // Exit management (same model as the live paper engine):
+  //  - trailing stop: at +1R move SL to breakeven, then trail 1x initial risk
+  //    behind the best favorable extreme (updated at bar end, active next bar);
+  //  - TP1: lock the stop at +0.25R profit; the runner exits at TP2 (limit) or
+  //    on the trailing stop;
+  //  - DCA scale-in: +50% qty at +1R, +25% more at +2R, filled at the level
+  //    (limit-like) when the bar's favorable extreme crosses it, margin/gross
+  //    caps permitting. SL wins same-bar ambiguity (conservative).
+  function tryDca(pos: OpenPos, extremePx: number) {
+    const long = pos.dirSign === 1;
+    const spec = specs[pos.spec.symbol] ?? { tickSize: 0, lotSizeBase: 0, minQtyBase: null, minNotionalUsd: null };
+    while (pos.dcaStage < 2) {
+      const frac = pos.dcaStage === 0 ? 0.5 : 0.25;
+      const lvl = long ? pos.initEntryPx + pos.riskDist0 * (pos.dcaStage + 1) : pos.initEntryPx - pos.riskDist0 * (pos.dcaStage + 1);
+      if (long ? extremePx < lvl : extremePx > lvl) break;
+      let fillPx = long ? lvl * (1 + halfSpread) : lvl * (1 - halfSpread);
+      fillPx = roundTick(fillPx, spec.tickSize, long ? 'up' : 'down');
+      if (fillPx <= 0) fillPx = lvl;
+      const addQty = pos.initQty * frac;
+      const addNotional = addQty * fillPx;
+      const addMargin = addNotional / Math.max(pos.levUsed, 1e-9);
+      const usedMargin = open.reduce((s, p) => s + p.marginUsed, 0);
+      const openNotionalNow = open.reduce((s, p) => s + p.notional, 0);
+      if (usedMargin + addMargin > equity || openNotionalNow + addNotional > equity * (risk.maxGrossPct / 100)) { pos.dcaStage++; continue; }
+      const newQty = pos.qty + addQty;
+      pos.entryPx = (pos.qty * pos.entryPx + addQty * fillPx) / newQty;
+      pos.qty = newQty;
+      pos.notional = newQty * pos.entryPx;
+      pos.marginUsed += addMargin;
+      pos.entryFee += addNotional * feeRate;
+      pos.riskUsd = pos.riskDist0 * newQty;
+      const liqDistNow = 1 / Math.max(pos.levUsed, 1e-9) - mmr;
+      pos.liqPx = liqDistNow > 0 ? (long ? pos.entryPx * (1 - liqDistNow) : pos.entryPx * (1 + liqDistNow)) : null;
+      pos.dcaStage++;
+      stats.dca++;
     }
-    return null;
+  }
+
+  function manageOpenPos(pos: OpenPos, bar: Bar): boolean {
+    const [t, o, h, l] = bar;
+    const long = pos.dirSign === 1;
+    if (t >= pos.timeoutAt) { closePosition(pos, bar, 'TIME', o, 'market'); return true; }
+    if (long ? o <= pos.sl : o >= pos.sl) { closePosition(pos, bar, 'SL_GAP', o, 'market'); return true; }
+    if (pos.liqPx !== null && (long ? l <= pos.liqPx : h >= pos.liqPx)) { closePosition(pos, bar, 'LIQ', pos.liqPx, 'market'); return true; }
+    const slHit = long ? l <= pos.sl : h >= pos.sl;
+    const tpHit = long ? h >= pos.tp1 : l <= pos.tp1;
+    if (slHit) {
+      const trailed = long ? pos.sl > pos.initEntryPx : pos.sl < pos.initEntryPx;
+      closePosition(pos, bar, trailed ? 'TRAIL' : 'SL', pos.sl, 'market', tpHit && !pos.tp1Hit);
+      return true;
+    }
+    let justTp1 = false;
+    if (!pos.tp1Hit && tpHit) {
+      pos.tp1Hit = true; justTp1 = true;
+      const lock = long ? pos.initEntryPx + 0.25 * pos.riskDist0 : pos.initEntryPx - 0.25 * pos.riskDist0;
+      pos.sl = long ? Math.max(pos.sl, lock) : Math.min(pos.sl, lock);
+    }
+    if (pos.tp1Hit && !justTp1 && (long ? h >= pos.tp2 : l <= pos.tp2)) {
+      closePosition(pos, bar, 'TP2', pos.tp2, 'limit');
+      return true;
+    }
+    tryDca(pos, long ? h : l);
+    pos.bestPx = long ? Math.max(pos.bestPx, h) : Math.min(pos.bestPx, l);
+    const favR = long ? (pos.bestPx - pos.initEntryPx) / pos.riskDist0 : (pos.initEntryPx - pos.bestPx) / pos.riskDist0;
+    if (favR >= 1) pos.sl = long ? Math.max(pos.sl, pos.initEntryPx, pos.bestPx - pos.riskDist0) : Math.min(pos.sl, pos.initEntryPx, pos.bestPx + pos.riskDist0);
+    if (pos.tp1Hit) {
+      const lock = long ? pos.initEntryPx + 0.25 * pos.riskDist0 : pos.initEntryPx - 0.25 * pos.riskDist0;
+      pos.sl = long ? Math.max(pos.sl, lock) : Math.min(pos.sl, lock);
+    }
+    return false;
   }
 
   function tryFill(e: EntrySpec, bar: Bar): boolean {
@@ -249,7 +307,8 @@ export function simulatePortfolio(
     open.push({
       spec: e, dirSign: long ? 1 : -1, fillBarTime: t, entryPx, qty,
       entryFee: notional * feeRate, notional, marginUsed, levUsed,
-      sl: e.invalidation, tp1: e.tp1, liqPx,
+      sl: e.invalidation, tp1: e.tp1, tp2: e.tp2,
+      riskDist0: perUnitRisk, initEntryPx: entryPx, initQty: qty, bestPx: entryPx, tp1Hit: false, dcaStage: 0, liqPx,
       riskUsd: perUnitRisk * qty, fundingUsd: 0,
       timeoutAt: t + risk.maxHoldBars * entryTfSec,
     });
@@ -280,11 +339,7 @@ export function simulatePortfolio(
       for (let k = open.length - 1; k >= 0; k--) {
         const pos = open[k];
         if (pos.spec.symbol !== s) continue;
-        const dec = exitDecision(pos, bar);
-        if (dec) {
-          open.splice(k, 1);
-          closePosition(pos, bar, dec.outcome, dec.rawPx, dec.kind, dec.ambiguous ?? false);
-        }
+        if (manageOpenPos(pos, bar)) open.splice(k, 1);
       }
       // 2) pending entry fills for this symbol
       const q = pending.get(s);

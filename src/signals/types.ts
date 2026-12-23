@@ -101,7 +101,7 @@ export interface EngineConfig {
 }
 
 export const DEFAULT_SIGNAL_CONFIG: EngineConfig = {
-  scoreThreshold: 60,
+  scoreThreshold: 45, // lowered 60 -> 45 (trader request: many more signals)
   conflictVetoPoints: 35,
   maxDistEma50Atr: 2.5,
   maxAbsRet24hPct: 15,

@@ -14,6 +14,20 @@ const NOTES: Record<string, Note> = {
   'ignition-short': { hypothesis: 'Volume-confirmed breakdown through the prior 20-bar low with real extension; limit fill on retest, wide stop.', fails: 'False breakouts in balance ranges.' },
   'vwap-reclaim-long': { hypothesis: 'Price dips below rolling 24-bar VWAP, then closes back above VWAP + EMA20 in an uptrend.', fails: 'Trending-down days where "reclaims" are just dead rallies.' },
   'pullback-long': { hypothesis: 'EMA20 touch-and-recovery in a rising uptrend (EMA50 slope up).', fails: 'Distribution tops that look like pullbacks.' },
+  'ema200-flip-long': { hypothesis: 'Close reclaims EMA200 from below with ADX ≥ 20 in an uptrend — regime flip long.', fails: 'Bear-market rallies that kiss EMA200 and roll over.' },
+  'ema200-flip-short': { hypothesis: 'Close loses EMA200 from above with ADX ≥ 20 in a downtrend — regime flip short.', fails: 'V-bottoms that snap straight back above EMA200.' },
+  'roc-momentum-long': { hypothesis: '12-bar ROC thrusts above +1.5% inside an uptrend — momentum ignition.', fails: 'One-bar spikes that immediately mean-revert.' },
+  'roc-momentum-short': { hypothesis: '12-bar ROC thrusts below −1.5% inside a downtrend.', fails: 'Panic washouts that bounce violently.' },
+  'vol-impulse-long': { hypothesis: '2× median volume breakout close above the prior 20-bar high in an uptrend.', fails: 'Fakeouts on thin holiday volume.' },
+  'vol-impulse-short': { hypothesis: '2× median volume breakdown close below the prior 20-bar low in a downtrend.', fails: 'Capitulation bars that mark the bottom.' },
+  'adx-surge-long': { hypothesis: 'ADX ignites through 25 inside an uptrend — trend-strength ride.', fails: 'ADX lagging a trend already spent.' },
+  'adx-surge-short': { hypothesis: 'ADX ignites through 25 inside a downtrend.', fails: 'Late-cycle ADX surges at exhaustion.' },
+  'squeeze-break-long': { hypothesis: 'Contracted Bollinger width releases with a close above the upper band, MACD positive.', fails: 'Band-edge exits that fail by a tick.' },
+  'squeeze-break-short': { hypothesis: 'Contracted Bollinger width releases with a close below the lower band, MACD negative.', fails: 'Short squeezes through the lower band.' },
+  'struct-break-long': { hypothesis: 'New 20-bar high on a rising 20-bar floor — healthy structure long.', fails: 'Double-top distribution at highs.' },
+  'struct-break-short': { hypothesis: 'New 20-bar low under a falling 20-bar ceiling — healthy structure short.', fails: 'Higher-low reversals after capitulation.' },
+  'stoch-extreme-long': { hypothesis: 'Stochastic turns up from below 20 inside an uptrend (deeper than stoch-turn).', fails: 'Knife-catching in disguise when trend flips.' },
+  'stoch-extreme-short': { hypothesis: 'Stochastic turns down from above 80 inside a downtrend.', fails: 'Short-covering spikes through 80.' },
   'donchian-short': { hypothesis: 'Donchian breakdown with ADX ≥ 22 and EMA200 alignment; entry on the level retest.', fails: 'Low-ADX chop (gated) and V-bottom reversals.' },
 };
 
@@ -92,9 +106,10 @@ export function StrategiesScreen() {
       <div className="bncard" role="note">
         <p className="small" style={{ margin: 0 }}>
           <b>{enabled.length} enabled</b> ({autoList.length} auto-admitted by the proven gate) ·{' '}
-          <b>{disabled.length} disabled</b> after testing. No untouched holdout exists in the
-          bundled sample — forward evidence accrues from paper sessions. Scores are heuristic
-          ranks, not win probabilities.
+          <b>{disabled.length} disabled</b> — every strategy is active. “Proven” below only ranks
+          sample history; many strategies have negative sample expectancy (see each card's Hist
+          badge) and can lose. No untouched holdout exists in the bundled sample — forward
+          evidence accrues from paper sessions. Scores are heuristic ranks, not win probabilities.
         </p>
         <div className="row gap" style={{ marginTop: 10 }}>
           <button type="button" className="btn small grow" onClick={() => openLab('ALL', 'backtest')}>▶ Backtest all strategies</button>
@@ -107,8 +122,8 @@ export function StrategiesScreen() {
       {autoList.length === 0 && <p className="muted small">None right now — history still computing or below the proven bar.</p>}
       {autoList.map(a => row(a, 'AUTO · proven ≥10 trades, avgR ≥ 0', 'cffam'))}
 
-      <h3 className="sect">Research — manual only</h3>
-      <p className="muted small" style={{ marginTop: -4 }}>Enabled for signals and manual paper trades; auto-execution blocked until sample history proves out (n ≥ 10, avgR ≥ 0).</p>
+      <h3 className="sect">Research — active, unproven on sample</h3>
+      <p className="muted small" style={{ marginTop: -4 }}>Active for signals, manual trades and auto-execution (history/bias gates off by default). “Unproven” only means sample history hasn't passed the proven bar yet (n ≥ 10, avgR ≥ 0).</p>
       {manualList.map(a => row(a, 'MANUAL · unproven', ''))}
 
       <h3 className="sect">Disabled — awaiting evidence</h3>

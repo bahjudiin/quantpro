@@ -801,15 +801,152 @@ export function engulfShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSe
   return setup;
 }
 
-// Proven losers on the bundled-sample sweep (train AND forward windows negative, no
-// filter/exit variant rescued them): never evaluated, never signalled, never auto-traded.
-// Detectors remain below for reference/lab inspection only.
-export const DISABLED_ARCHETYPES = new Set<string>([
-  'pullback-short', 'ignition-long', 'momentum-long', // round 1 losers
-  'bb-walk-long', 'engulf-long', 'engulf-short', 'rsi-band-long', 'rsi-band-short',
-  'stoch-turn-long', 'stoch-turn-short', 'donchian-long', 'ema-cross-long', 'ema-cross-short',
-  'vwap-reclaim-short', 'squeeze-long', 'squeeze-short', 'rsi-reversal-long', 'rsi-reversal-short', // round 2 losers/dormant
-]);
+
+/* ---------------- WAVE-3 DETECTORS (added 2026-12-23 per trader request:
+   broader strategy library — 14 more archetypes, 40 total. Market-entry
+   style setups on the same causal, closed-bar rules and geometry gates.) ---------------- */
+
+function swingLowTo(bars: Bar[], from: number, to: number): number {
+  let m = Infinity;
+  for (let j = Math.max(0, from); j <= to; j++) m = Math.min(m, bars[j][3]);
+  return m;
+}
+function swingHighTo(bars: Bar[], from: number, to: number): number {
+  let m = -Infinity;
+  for (let j = Math.max(0, from); j <= to; j++) m = Math.max(m, bars[j][3] * 0 + bars[j][2]);
+  return m;
+}
+
+function mkMarketSetup(archetype: string, direction: Direction, bars: Bar[], ind: IndicatorBundle, t: number, sl: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t);
+  if (!ctx) return null;
+  const long = direction === 'LONG';
+  const entryRef = ctx.close;
+  const zone: [number, number] = [entryRef - 0.3 * ctx.atr, entryRef + 0.3 * ctx.atr];
+  const risk = Math.abs(entryRef - sl);
+  const prior = at(long ? ind.priorHigh20 : ind.priorLow20, t);
+  let tp1 = prior !== null && Number.isFinite(prior) ? prior : (long ? entryRef + 1.5 * risk : entryRef - 1.5 * risk);
+  tp1 = long ? Math.max(tp1, entryRef + 1.5 * risk) : Math.min(tp1, entryRef - 1.5 * risk);
+  const setup: RawSetup = {
+    archetype, direction, anchorTimeSec: bars[t][0], entryRef, entryZone: zone, invalidation: sl, tp1,
+    tp2: long ? tp1 + (tp1 - entryRef) * 0.618 : tp1 - (entryRef - tp1) * 0.618, geometryValid: true,
+  };
+  if (long && !(sl < zone[0])) { setup.geometryValid = false; setup.geometryReason = 'SL not below entry zone'; }
+  else if (long && !(tp1 > entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 not above entry'; }
+  else if (!long && !(sl > zone[1])) { setup.geometryValid = false; setup.geometryReason = 'SL not above entry zone'; }
+  else if (!long && !(tp1 < entryRef)) { setup.geometryValid = false; setup.geometryReason = 'TP1 not below entry'; }
+  return setup;
+}
+
+export function ema200FlipLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp || t < 1) return null;
+  const e200 = at(ind.ema200, t), e200p = at(ind.ema200, t - 1), adx = at(ind.adx14, t);
+  if (e200 === null || e200p === null || adx === null || adx < 20) return null;
+  if (!(bars[t - 1][4] <= e200p && ctx.close > e200)) return null; // closed back above EMA200
+  return mkMarketSetup('ema200-flip-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function ema200FlipShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown || t < 1) return null;
+  const e200 = at(ind.ema200, t), e200p = at(ind.ema200, t - 1), adx = at(ind.adx14, t);
+  if (e200 === null || e200p === null || adx === null || adx < 20) return null;
+  if (!(bars[t - 1][4] >= e200p && ctx.close < e200)) return null;
+  return mkMarketSetup('ema200-flip-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+export function rocMomentumLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp || t < 1) return null;
+  const r = at(ind.roc12, t), rp = at(ind.roc12, t - 1);
+  if (r === null || rp === null) return null;
+  if (!(rp <= 1.5 && r > 1.5)) return null; // 12-bar ROC thrusts above +1.5%
+  return mkMarketSetup('roc-momentum-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function rocMomentumShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown || t < 1) return null;
+  const r = at(ind.roc12, t), rp = at(ind.roc12, t - 1);
+  if (r === null || rp === null) return null;
+  if (!(rp >= -1.5 && r < -1.5)) return null;
+  return mkMarketSetup('roc-momentum-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+export function volImpulseLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp) return null;
+  const vm = at(ind.volMed20, t), ph = at(ind.priorHigh20, t);
+  if (vm === null || ph === null) return null;
+  if (!(bars[t][5] > 2 * vm && ctx.close >= ctx.open && ctx.close >= ph)) return null; // 2x volume breakout close
+  return mkMarketSetup('vol-impulse-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function volImpulseShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown) return null;
+  const vm = at(ind.volMed20, t), pl = at(ind.priorLow20, t);
+  if (vm === null || pl === null) return null;
+  if (!(bars[t][5] > 2 * vm && ctx.close <= ctx.open && ctx.close <= pl)) return null;
+  return mkMarketSetup('vol-impulse-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+export function adxSurgeLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp || t < 1) return null;
+  const a = at(ind.adx14, t), ap = at(ind.adx14, t - 1);
+  if (a === null || ap === null) return null;
+  if (!(ap < 25 && a >= 25)) return null; // trend strength ignition
+  return mkMarketSetup('adx-surge-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function adxSurgeShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown || t < 1) return null;
+  const a = at(ind.adx14, t), ap = at(ind.adx14, t - 1);
+  if (a === null || ap === null) return null;
+  if (!(ap < 25 && a >= 25)) return null;
+  return mkMarketSetup('adx-surge-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+export function squeezeBreakLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp || t < 5) return null;
+  const w = at(ind.bbWidth, t), w5 = at(ind.bbWidth, t - 5), up = at(ind.bbUp, t), macd = at(ind.macdHist, t);
+  if (w === null || w5 === null || up === null || macd === null) return null;
+  if (!(w < 0.9 * w5 && ctx.close >= up && macd > 0)) return null; // contracted bands released upward
+  return mkMarketSetup('squeeze-break-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function squeezeBreakShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown || t < 5) return null;
+  const w = at(ind.bbWidth, t), w5 = at(ind.bbWidth, t - 5), lo = at(ind.bbLow, t), macd = at(ind.macdHist, t);
+  if (w === null || w5 === null || lo === null || macd === null) return null;
+  if (!(w < 0.9 * w5 && ctx.close <= lo && macd < 0)) return null;
+  return mkMarketSetup('squeeze-break-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+export function structBreakLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp || t < 10) return null;
+  const ph = at(ind.priorHigh20, t), pl = at(ind.priorLow20, t), pl10 = at(ind.priorLow20, t - 10);
+  if (ph === null || pl === null || pl10 === null) return null;
+  if (!(ctx.close > ph && pl > pl10)) return null; // new high on a rising floor
+  return mkMarketSetup('struct-break-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function structBreakShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown || t < 10) return null;
+  const pl = at(ind.priorLow20, t), ph = at(ind.priorHigh20, t), ph10 = at(ind.priorHigh20, t - 10);
+  if (pl === null || ph === null || ph10 === null) return null;
+  if (!(ctx.close < pl && ph < ph10)) return null; // new low under a falling ceiling
+  return mkMarketSetup('struct-break-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+export function stochExtremeLong(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendUp || t < 1) return null;
+  const k = at(ind.stochK, t), kp = at(ind.stochK, t - 1), d = at(ind.stochD, t);
+  if (k === null || kp === null || d === null) return null;
+  if (!(kp < 20 && k > kp && k >= d && ctx.close > ctx.ema20)) return null; // deep-oversold turn inside uptrend
+  return mkMarketSetup('stoch-extreme-long', 'LONG', bars, ind, t, swingLowTo(bars, t - 9, t) - 0.25 * ctx.atr);
+}
+export function stochExtremeShort(bars: Bar[], ind: IndicatorBundle, t: number): RawSetup | null {
+  const ctx = contextAt(bars, ind, t); if (!ctx || !ctx.trendDown || t < 1) return null;
+  const k = at(ind.stochK, t), kp = at(ind.stochK, t - 1), d = at(ind.stochD, t);
+  if (k === null || kp === null || d === null) return null;
+  if (!(kp > 80 && k < kp && k <= d && ctx.close < ctx.ema20)) return null;
+  return mkMarketSetup('stoch-extreme-short', 'SHORT', bars, ind, t, swingHighTo(bars, t - 9, t) + 0.25 * ctx.atr);
+}
+
+// ALL archetypes are enabled (trader request 2026-12-23: maximum strategy/signal
+// coverage). The proven-gate still ranks strategies on the Strategies tab and
+// honest sample history badges show every strategy's record — nothing is hidden.
+export const DISABLED_ARCHETYPES = new Set<string>([]);
 
 export const ARCHETYPES = [
   { id: 'pullback-long', direction: 'LONG' as Direction, label: 'Pullback continuation (long)' },
@@ -838,6 +975,20 @@ export const ARCHETYPES = [
   { id: 'stoch-turn-short', direction: 'SHORT' as Direction, label: 'Stochastic turn (short)' },
   { id: 'engulf-long', direction: 'LONG' as Direction, label: 'Engulfing continuation (long)' },
   { id: 'engulf-short', direction: 'SHORT' as Direction, label: 'Engulfing continuation (short)' },
+  { id: 'ema200-flip-long', direction: 'LONG' as Direction, label: 'EMA200 flip long' },
+  { id: 'ema200-flip-short', direction: 'SHORT' as Direction, label: 'EMA200 flip short' },
+  { id: 'roc-momentum-long', direction: 'LONG' as Direction, label: 'ROC12 thrust (long)' },
+  { id: 'roc-momentum-short', direction: 'SHORT' as Direction, label: 'ROC12 thrust (short)' },
+  { id: 'vol-impulse-long', direction: 'LONG' as Direction, label: 'Volume impulse breakout (long)' },
+  { id: 'vol-impulse-short', direction: 'SHORT' as Direction, label: 'Volume impulse breakdown (short)' },
+  { id: 'adx-surge-long', direction: 'LONG' as Direction, label: 'ADX surge ride (long)' },
+  { id: 'adx-surge-short', direction: 'SHORT' as Direction, label: 'ADX surge ride (short)' },
+  { id: 'squeeze-break-long', direction: 'LONG' as Direction, label: 'Squeeze release breakout (long)' },
+  { id: 'squeeze-break-short', direction: 'SHORT' as Direction, label: 'Squeeze release breakdown (short)' },
+  { id: 'struct-break-long', direction: 'LONG' as Direction, label: 'Structure break — higher highs, rising floor (long)' },
+  { id: 'struct-break-short', direction: 'SHORT' as Direction, label: 'Structure break — lower lows, falling ceiling (short)' },
+  { id: 'stoch-extreme-long', direction: 'LONG' as Direction, label: 'Stochastic deep turn (long)' },
+  { id: 'stoch-extreme-short', direction: 'SHORT' as Direction, label: 'Stochastic deep turn (short)' },
 ] as const;
 
 export type ArchetypeId = (typeof ARCHETYPES)[number]['id'];
@@ -869,6 +1020,20 @@ export const TRIGGER_FNS: Record<ArchetypeId, (bars: Bar[], ind: IndicatorBundle
   'stoch-turn-short': stochTurnShort,
   'engulf-long': engulfLong,
   'engulf-short': engulfShort,
+  'ema200-flip-long': ema200FlipLong,
+  'ema200-flip-short': ema200FlipShort,
+  'roc-momentum-long': rocMomentumLong,
+  'roc-momentum-short': rocMomentumShort,
+  'vol-impulse-long': volImpulseLong,
+  'vol-impulse-short': volImpulseShort,
+  'adx-surge-long': adxSurgeLong,
+  'adx-surge-short': adxSurgeShort,
+  'squeeze-break-long': squeezeBreakLong,
+  'squeeze-break-short': squeezeBreakShort,
+  'struct-break-long': structBreakLong,
+  'struct-break-short': structBreakShort,
+  'stoch-extreme-long': stochExtremeLong,
+  'stoch-extreme-short': stochExtremeShort,
 };
 
 /* ---------------- family evidence (one capped vote per family) ---------------- */

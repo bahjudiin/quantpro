@@ -71,8 +71,8 @@ function labCfg(tf: LabTf, capital: number, riskPct: number, startSec: number, e
     startSec, endSec, archetypes: [], splitTrainPct: 60, splitValPct: 40, walkForwardFolds: 0,
     costs: { ...COSTS },
     risk: {
-      mode: 'risk', riskPerTradePct: riskPct, marginPct: 3, leverage: 10, maintenanceMarginPct: 0.5,
-      maxConcurrent: 10, maxGrossPct: 10000, onePerSymbol: false, initialEquity: capital,
+      mode: 'risk', riskPerTradePct: riskPct, marginPct: 3, leverage: 25, maintenanceMarginPct: 0.5,
+      maxConcurrent: 999, maxGrossPct: 10000, onePerSymbol: false, initialEquity: capital,
       maxHoldBars: tf === '4H' ? 36 : 48,
     },
   };
@@ -160,7 +160,7 @@ export function ensureArchetypeHistory(barsBySymbol: Record<string, Bar[]>): Pro
   if (histPromise) return histPromise;
   histPromise = (async () => {
     try {
-      const res = await runLabBacktest({ barsBySymbol, archetype: 'ALL', symbol: 'ALL', tf: '1H', capital: 10000, riskPct: 0.5 });
+      const res = await runLabBacktest({ barsBySymbol, archetype: 'ALL', symbol: 'ALL', tf: '1H', capital: 10000, riskPct: 5 });
       const groups = new Map<string, { n: number; wins: number; rSum: number; pnl: number }>();
       const add = (k: string, tr: TradeRecord) => {
         const g = groups.get(k) ?? { n: 0, wins: 0, rSum: 0, pnl: 0 };
